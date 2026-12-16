@@ -6,6 +6,9 @@ namespace Agwinterm.Pty.Tests;
 /// <summary>Phase 2b: the FULL ISession contract exercised over the pty-host wire — a real
 /// PtyHostServer, real named pipes, real child processes; only `--pty-host`'s process boundary is
 /// elided. These mirror what the UI does through the seam, so green here = panes work in server mode.</summary>
+// The in-process pipe server shares the test runner's thread pool. Keep its
+// synchronous hello handshake isolated from other process startup fixtures.
+[Collection("Hosted process lifecycle")]
 public class ServerSessionTests : IDisposable
 {
     private readonly string _appId = "agwinterm-test-" + Guid.NewGuid().ToString("N")[..8];

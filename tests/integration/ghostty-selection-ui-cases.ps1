@@ -210,6 +210,13 @@ try {
         $null=Rpc 'session.write' @{text=($esc+'[?1002l'+$esc+'[?1006l')} $selectionSession
         Start-Sleep -Milliseconds 350
     }
+    $null=Rpc 'session.write' @{text=($esc+'[4;1H    indented'+$esc+'[H')} $selectionSession
+    Start-Sleep -Milliseconds 350
+    SelectionMouse 0x203 3 6
+    SelectionMouse 0x202 3 6 0
+    SelectionMouse 0x201 3 6
+    SelectionMouse 0x202 3 6 0
+    CheckSelection 'Triple-click without dragging preserves indentation' '    indented'
     # A third press immediately after the double-click selects a logical line.
     SelectionMouse 0x203 1 3
     SelectionMouse 0x202 1 3 0

@@ -20,9 +20,9 @@ try
     File.Copy(Path.Combine(args[0], "ghostty-vt.provenance.json"), manifest);
     string currentManifest = File.ReadAllText(manifest);
     var oldAbi = System.Text.Json.Nodes.JsonNode.Parse(currentManifest)!;
-    oldAbi["abi"] = 10;
+    oldAbi["abi"] = 11;
     File.WriteAllText(manifest, oldAbi.ToJsonString());
-    Check(!GhosttyVt.TryLoad(mismatchDirectory, out _), "previous adapter ABI without concealed text is rejected before loading");
+    Check(!GhosttyVt.TryLoad(mismatchDirectory, out _), "previous adapter ABI without Win32 key data is rejected before loading");
     File.WriteAllText(manifest, currentManifest);
     File.WriteAllBytes(Path.Combine(mismatchDirectory, "ghostty-vt.dll"), [0]);
     Check(!GhosttyVt.TryLoad(mismatchDirectory, out string? mismatch) && mismatch!.Contains("hash mismatch"),
@@ -155,6 +155,14 @@ using(var retainedCore=new GhosttyTerminalCore(40,5))
         "exports provide UTF-8 HTML document and unchanged plain text");
 }
 
+using (var links = new GhosttyTerminalCore(30, 4))
+{
+    links.Feed("\u001b]8;;javascript:void(0)\aunsafe\u001b]8;;\a \u001b]8;;https://example.org/\asafe\u001b]8;;\a"u8);
+    string html = links.FormatSelection(0, 0, 0, 10, false, 2);
+    Check(html.Contains("unsafe") && !html.Contains("javascript:", StringComparison.OrdinalIgnoreCase)
+        && html.Contains("https://example.org/"), "HTML export retains link text and only supported link targets");
+}
+
 using (var selectionCore = new GhosttyTerminalCore(5, 4))
 {
     selectionCore.Feed("abcdefgh"u8);
@@ -193,6 +201,14 @@ using (var core = new GhosttyTerminalCore(30, 6))
     Check(Drag(reverse,2,2) == "CDEF","reverse cell drag includes both endpoints");
     using var line=new GhosttySelectionGesture(core,1,3,2,"");
     Check(Drag(line,2,2) == "0123456789\r\nABCDEFGHIJ","triple-click drag extends by whole lines");
+    core.Feed("\r\n    abc  \r\n\r\n   "u8);
+    Check(core.SelectBounds(1,3,5,"",out int ar,out int ac,out int fr,out int fc) && ac == 0 &&
+        TerminalSelectionText.Read(core,ar,ac,fr,fc,false) == "    abc",
+        "direct line selection keeps indentation and plain copy trims trailing spaces");
+    using var indented=new GhosttySelectionGesture(core,3,5,2,"");
+    Check(Drag(indented,3,5) == "    abc","line gesture matches direct indented line copy");
+    Check(!core.SelectBounds(1,4,0,"",out ar,out ac,out fr,out fc) ||
+        TerminalSelectionText.Read(core,ar,ac,fr,fc,false) == "", "blank line selection copies no adjacent text");
     using var saved=core.CreateSelection(1,2,2,5,true);
     core.Feed("\u001b[2J"u8);
     Check(!saved.TryLocate(out _,out _,out _,out _) && saved.Text == "2345\r\nCDEF","redraw invalidates bounds but retains native copied text");
@@ -384,7 +400,7 @@ using (var geometry = new GhosttyVt(20,5))
     geometry.Resize(40,12,10,20);
     Check(host.Replies == "\u001b[48;12;40;240;400t", "subscribed resize reports updated geometry");
     host.Replies=""; geometry.Feed("\u001b[>q"u8);
-    Check(host.Replies.Contains("Agwinterm (libghostty-vt 1.0.0)"), "terminal version identifies the embedding application");
+    Check(host.Replies.Contains("Agwinterm (libghostty-vt 1.1.0)"), "terminal version identifies the embedding application");
 }
 
 using (var core = new GhosttyTerminalCore(20, 5))
@@ -579,6 +595,18 @@ using (var vt = new GhosttyVt(80, 40))
 var disposed = new GhosttyVt(10, 3); disposed.Dispose(); disposed.Dispose();
 try { disposed.Feed("x"u8); throw new Exception("Disposed write was accepted"); }
 catch (ObjectDisposedException) { Check(true, "disposed handle rejected"); }
+using (var source = new GhosttyTerminalCore(20, 5))
+using (var restored = new GhosttyTerminalCore(20, 5))
+{
+    source.Feed("\u001b[?9001h\u001b[>4;2m\u001b[?1002h\u001b[>1s"u8);
+    restored.RestoreSnapshot(source.CaptureSnapshot());
+    Check(restored.MouseDrag && restored.MouseShiftCapture == true, "snapshot restores Shift mouse capture");
+    Check(restored.EncodeKey(13, 1, 2, "", 0, 0, 28, 8, "\n").AsSpan().SequenceEqual("\u001b[27;5;13~"u8),
+        "snapshot restores modifyOtherKeys level 2 under ConPTY");
+    source.Feed("\u001b[>0s"u8);
+    restored.RestoreSnapshot(source.CaptureSnapshot());
+    Check(restored.MouseShiftCapture == false, "snapshot distinguishes explicit Shift bypass from the default");
+}
 using (var source = new GhosttyVt(20, 5))
 using (var restored = new GhosttyVt(10, 3))
 {
@@ -588,6 +616,10 @@ using (var restored = new GhosttyVt(10, 3))
     Check(Row(restored, 0) == "saved é" && Row(restored, 1) == "RED" && restored.Frame[1, 0].FgSpec.Index == 1,
         "native snapshot preserves graphemes and partial VT sequence");
     Check(restored.Win32InputMode, "snapshot preserves Windows input mode");
+    var host = new Host();
+    restored.Host = host;
+    restored.Feed("\u001b[?9001$p"u8);
+    Check(host.Replies == "\u001b[?9001;1$y", "restored native mode report agrees with Windows input routing");
     byte[] invalidNative = (byte[])snapshot.Clone();
     // Valid outer checksum, invalid native mark count. Rejection must be atomic.
     System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(invalidNative.AsSpan(56 + 397 + 8, 4), 513);
@@ -602,7 +634,14 @@ using (var restored = new GhosttyVt(10, 3))
 }
 using (var vt = new GhosttyVt(20, 5))
 {
+    var host = new Host();
+    vt.Host = host;
+    vt.Feed("\u001b[?9001$p"u8);
     foreach (byte value in "\u001b[?9001h"u8) vt.Feed(new[] { value });
+    vt.Feed("\u001b[?9001$p"u8);
+    Check(host.Replies == "\u001b[?9001;2$y\u001b[?9001;1$y", "DECRQM reports Win32 input reset then set");
+    Check(Encoding.UTF8.GetString(vt.EncodeKey(0, 1, 0, "漢", '漢')) == "漢",
+        "mode 9001 does not turn committed text into a physical key");
     Check(vt.Win32InputMode, "chunked ConPTY Win32 input mode");
     vt.Feed("\u001b[?9001l\u001b]999;literal \u001b[?9001h\u001b\\"u8);
     Check(!vt.Win32InputMode, "mode-looking text inside OSC is ignored by Windows observer");
@@ -881,9 +920,17 @@ using (var vt = new GhosttyVt(80, 24))
     Check(Mouse(2, 0) == "", "normal mouse tracking suppresses motion");
     vt.Feed("\x1b[?1002h"u8);
     Check(Mouse(2, 2) == "\x1b[<34;3;3M" && Mouse(2, 0) == "", "drag mode supports right button and suppresses hover");
-    vt.Feed("\x1b[?1003h\x1b[?1016h"u8);
+    Check(Mouse(0, 1) == "\x1b[<0;3;3M" && Mouse(2, 1, x: 17) == "" &&
+        Mouse(1, 1, x: 17) == "\x1b[<0;3;3m", "same-cell drag skips motion but preserves press and release");
+    vt.Feed("\x1b[?1003h"u8);
+    Check(Mouse(2, 0) == "\x1b[<35;3;3M" && Mouse(2, 0, x: 18) == "" && Mouse(2, 0, x: 24) == "\x1b[<35;4;3M",
+        "tracking mode change resets the remembered cell and hover follows cell boundaries");
+    Check(Encoding.ASCII.GetString(vt.EncodeMouse(2, 0, 0, 27, 36, 9, 18)) == "\x1b[<35;4;3M",
+        "cell size change permits the first motion in the same cell");
+    vt.Feed("\x1b[?1016h"u8);
     Check(Mouse(0, 1, 0, 17, 37) == "\x1b[<0;17;37M", "native SGR pixel coordinates follow upstream");
-    Check(Mouse(2, 0, 0, 19, 39) == "\x1b[<35;19;39M", "native hover pixel coordinates");
+    Check(Mouse(2, 0, 0, 19, 39) == "\x1b[<35;19;39M" && Mouse(2, 0, 0, 20, 39) == "\x1b[<35;20;39M",
+        "pixel mouse mode retains consecutive moves within a cell");
     Check(Encoding.UTF8.GetString(vt.EncodePaste("a\nb")) == "a\rb", "native unbracketed paste newline policy");
     vt.Feed("\x1b[?2004h"u8);
     Check(Encoding.UTF8.GetString(vt.EncodePaste("a\nb")) == "\x1b[200~a\nb\x1b[201~", "native bracketed paste keeps newlines");

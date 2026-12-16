@@ -76,6 +76,7 @@ public sealed class PresentedTerminalView : ITerminalCore, IDisposable
     public bool MouseSgr=>Mode(3);
     public bool MouseSgrPixels=>Mode(4);
     public bool MouseReporting=>Mode(8);
+    public bool? MouseShiftCapture=>TerminalFrameState.ReadMouseShiftCapture(State.Modes);
     public bool MouseReportsMotion=>MouseDrag || MouseMotion;
     public bool BracketedPaste=>Mode(5);
     public bool FocusReporting=>Mode(6);

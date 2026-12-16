@@ -19,29 +19,29 @@ internal partial class Program
         }
         catch (ObjectDisposedException) { } // A closing surface may already have released its owner.
     }
-    private static bool HasOwnerInput(ISession session) => session.Emulator is GhosttyTerminalCore or PresentedTerminalView;
     private static bool HasSemanticInput(ISession session) => session.Presentation is not null || session is ServerSession { UsesPresentation: true };
     private static TerminalInputAcceptance SubmitOwnerInput(ISession session, TerminalInput input)
         => session is ServerSession { UsesPresentation: true } remote ? remote.SubmitInput(input,persistentUiThread:true)
             : session.Presentation is { } presentation ? presentation.Submit(input)
             : TerminalInputAcceptance.Closed;
-    private static bool SendOwnerKey(Pane pane, ISession session, uint vk,uint action,uint mods,string text,uint unshifted,uint consumed,
-        bool ctrl,bool shift,bool alt,string windowsText)
+    private static bool SendTerminalKey(Pane pane, TerminalInput.Key key)
     {
+        var session = pane.S;
+        if (!HasSemanticInput(session))
+        {
+            byte[] bytes;
+            lock (session.SyncRoot)
+                bytes = OwnerInputQueue.Encode((GhosttyTerminalCore)session.Emulator, key);
+            return bytes.Length == 0 || SessionInput.TryWrite(session, bytes);
+        }
         // Mark before submission so a very fast echo cannot beat its repaint hint.
-        // This does not request paint: only a subsequent complete owner frame can.
-        // Frames already in flight can precede the child's echo. Keep the
-        // short interactive window open across those frames as well.
-        if(action != 0) Interlocked.Exchange(ref pane.InputPaintDeadline,Environment.TickCount64+120);
-        bool accepted=SubmitOwnerInput(session,new TerminalInput.Key(vk,action,mods,text,unshifted,consumed,windowsText.Length == 1 ? windowsText[0] : 0,
-            (shift ? 0x10u : 0) | (ctrl ? 0x8u : 0) | (alt ? 0x2u : 0),MapVirtualKeyW(vk,0),windowsText.Length == 1 ? "" : windowsText)) == TerminalInputAcceptance.Accepted;
-        if(!accepted) Interlocked.Exchange(ref pane.InputPaintDeadline,0);
+        if (key.Action != 0) Interlocked.Exchange(ref pane.InputPaintDeadline, Environment.TickCount64 + 120);
+        bool accepted = SubmitOwnerInput(session, key) == TerminalInputAcceptance.Accepted;
+        if (!accepted) Interlocked.Exchange(ref pane.InputPaintDeadline, 0);
         return accepted;
     }
-    private sealed record NativeKeyTarget(Pane Pane, string Text, uint Unshifted, uint Consumed, bool AltGr, string Unicode)
-    {
-        public ISession Session => Pane.S;
-    }
+
+    private sealed record NativeKeyTarget(Pane Pane, TerminalInput.Key Press, bool AltGr);
     private readonly Dictionary<int, NativeKeyTarget[]> _ghosttyKeysDown = new();
     private int _ghosttyCharsToSkip;
     private char _ghosttyHighSurrogate;
@@ -52,51 +52,41 @@ internal partial class Program
     private static NativeKeyText ReadNativeKeyText(int vk, nint keyData = 0)
     {
         byte[] state = new byte[256]; GetKeyboardState(state);
-        return NativeKeyText.Translate(vk, state, MapVirtualKeyW((uint)vk, 0), GetKeyboardLayout(0))
-            with { Key = NativeKeyText.ResolveKey(vk, keyData) };
+        int physical = NativeKeyText.ResolveKey(vk, keyData);
+        uint scan = (uint)((long)keyData >> 16) & 0xff;
+        if (scan == 0) scan = MapVirtualKeyW((uint)physical, 0);
+        return NativeKeyText.Translate(vk, state, scan, GetKeyboardLayout(0))
+            with { Key = physical, ScanCode = scan, Extended = ((long)keyData & 0x01000000) != 0 };
     }
 
-    private static string Win32KeyTextSequence(int vk, bool down, bool ctrl, bool shift, bool alt, string unicode)
-    {
-        if (unicode.Length <= 1) return Win32KeySeq(vk, down, ctrl, shift, alt, unicode.Length == 0 ? 0 : unicode[0]);
-        // A failed dead-key combination can commit two characters; Windows input
-        // records carry one UTF-16 unit each, so preserve every committed unit.
-        var sequence = new StringBuilder();
-        foreach (char character in unicode) sequence.Append(Win32KeySeq(vk, down, ctrl, shift, alt, character));
-        return sequence.ToString();
-    }
+    private static uint KeyModifiers(bool ctrl, bool shift, bool alt) =>
+        (shift ? 1u : 0) | (ctrl ? 2u : 0) | (alt ? 4u : 0)
+        | (KeyDown(0x5B) || KeyDown(0x5C) ? 8u : 0)
+        | ((GetKeyState(0x14) & 1) != 0 ? 16u : 0) | ((GetKeyState(0x90) & 1) != 0 ? 32u : 0)
+        | (ctrl && KeyDown(0xA3) ? 1u << 7 : 0) | (alt && KeyDown(0xA5) ? 1u << 8 : 0);
 
-    private bool TryGhosttyCharacter(char character)
+    private void GhosttyCharacter(char character)
     {
-        var surface=ActiveSurface();
-        if (surface is null || !HasOwnerInput(surface.S)) return false;
-        if (char.IsHighSurrogate(character)) { _ghosttyHighSurrogate = character; return true; }
+        var surface = ActiveSurface();
+        if (surface is null) return;
+        if (char.IsHighSurrogate(character)) { _ghosttyHighSurrogate = character; return; }
         string text = char.IsLowSurrogate(character) && _ghosttyHighSurrogate != 0
             ? new string([_ghosttyHighSurrogate, character]) : character.ToString();
         _ghosttyHighSurrogate = '\0';
-        if (!Rune.TryGetRuneAt(text, 0, out var rune)) return true;
+        if (!Rune.TryGetRuneAt(text, 0, out var rune)) return;
         List<Pane> targets;
         if (BroadcastActive)
         {
             lock (_workspaces) targets = _active!.Ws.Sessions.SelectMany(session => session.Panes).ToList();
         }
         else targets = [surface];
+        var key = new TerminalInput.Key(0, 1, 0, text, (uint)rune.Value, 0, 0, 0, 0);
         foreach (var pane in targets)
         {
-            if (pane.ReadOnly || pane.S.InputClosed) continue;
-            if (HasSemanticInput(pane.S))
-            {
-                if (SendOwnerKey(pane,pane.S,0,1,0,text,(uint)rune.Value,0,false,false,false,text)) { pane.ScrollOffset=0; pane.ClearSel(); }
-                continue;
-            }
-            byte[] bytes;
-            lock (pane.S.SyncRoot)
-                bytes = pane.S.Emulator is GhosttyTerminalCore core
-                    ? core.EncodeKey(0, 1, 0, text, (uint)rune.Value) : Encoding.UTF8.GetBytes(text);
-            if (bytes.Length != 0 && SessionInput.TryWrite(pane.S, bytes))
-            { pane.ScrollOffset = 0; pane.ClearSel(); }
+            if (pane.ReadOnly || pane.S.InputClosed || !SendTerminalKey(pane, key)) continue;
+            pane.ScrollOffset = 0;
+            pane.ClearSel();
         }
-        return true;
     }
 
     private bool TryGhosttyKeyDown(int vk, bool ctrl, bool alt, bool shift)
@@ -105,15 +95,12 @@ internal partial class Program
         vk = keyText.Key;
         var surface = ActiveSurface();
         _ghosttyKeysDown.TryGetValue(vk, out var held);
-        if (held is null && (surface is null || !HasOwnerInput(surface.S))) return false;
+        if (held is null && surface is null) return false;
         List<Pane> targets;
         if (held is not null) targets = held.Select(target => target.Pane).ToList();
         else if (BroadcastActive)
         {
             lock (_workspaces) targets = _active!.Ws.Sessions.SelectMany(session => session.Panes).ToList();
-            // Preserve the transitional mixed-core broadcast route until all
-            // receivers share native encoding; never silently omit a receiver.
-            if (targets.Any(p => !HasOwnerInput(p.S))) return false;
         }
         else targets = [surface!];
         if (held is null && surface!.ReadOnly && !BroadcastActive) { ShowToast("pane is read-only"); return true; }
@@ -122,70 +109,41 @@ internal partial class Program
         // Windows synthesizes Ctrl+Alt for AltGr. These are layout modifiers,
         // not terminal Ctrl/Alt: Ghostty's legacy C0 encoder uses raw modifiers.
         if (keyText.AltGr) ctrl = alt = false;
-        uint mods = (shift ? 1u : 0) | (ctrl ? 2u : 0) | (alt ? 4u : 0)
-            | (KeyDown(0x5B) || KeyDown(0x5C) ? 8u : 0)
-            | ((GetKeyState(0x14) & 1) != 0 ? 16u : 0) | ((GetKeyState(0x90) & 1) != 0 ? 32u : 0);
+        uint mods = KeyModifiers(ctrl, shift, alt);
         keyText = keyText.ForTerminal(mods);
-        string text = keyText.Text;
-        uint unshifted = keyText.Unshifted;
-        uint action = _ghosttyKeysDown.ContainsKey(vk) ? 2u : 1u, consumed = keyText.Consumed;
+        var key = new TerminalInput.Key((uint)vk, held is null ? 1u : 2u, mods, keyText.Text,
+            keyText.Unshifted, keyText.Consumed, keyText.Unicode.Length == 1 ? keyText.Unicode[0] : 0,
+            keyText.Extended ? 0x100u : 0, keyText.ScanCode, keyText.Unicode.Length > 1 ? keyText.Unicode : "");
         var sent = new List<NativeKeyTarget>();
         foreach (var pane in targets)
         {
-            if (pane.ReadOnly || pane.S.InputClosed) continue;
-            if (HasSemanticInput(pane.S))
-            {
-                if (!SendOwnerKey(pane,pane.S,(uint)vk,action,mods,text,unshifted,consumed,ctrl,shift,alt,keyText.Unicode)) continue;
-                if (!Keymap.IsModifierKey(vk)) { pane.ScrollOffset=0; pane.ClearSel(); }
-                sent.Add(new(pane,text,unshifted,consumed,keyText.AltGr,keyText.Unicode));
-                continue;
-            }
-            byte[] bytes;
-            lock (pane.S.SyncRoot)
-            {
-                var core = (GhosttyTerminalCore)pane.S.Emulator;
-                bytes = core.Win32InputMode ? Encoding.UTF8.GetBytes(Win32KeyTextSequence(vk, true, ctrl, shift, alt, keyText.Unicode))
-                    : core.EncodeKey((uint)vk, action, mods, text, unshifted, consumed);
-            }
-            if (bytes.Length > 0)
-            {
-                if (!SessionInput.TryWrite(pane.S, bytes)) continue;
-                if (!Keymap.IsModifierKey(vk)) { pane.ScrollOffset = 0; pane.ClearSel(); }
-            }
-            sent.Add(new(pane, text, unshifted, consumed, keyText.AltGr, keyText.Unicode));
+            if (pane.ReadOnly || pane.S.InputClosed || !SendTerminalKey(pane, key)) continue;
+            if (!Keymap.IsModifierKey(vk)) { pane.ScrollOffset = 0; pane.ClearSel(); }
+            sent.Add(new(pane, key, keyText.AltGr));
         }
         if (held is null) _ghosttyKeysDown[vk] = sent.ToArray();
         _ghosttyCharsToSkip += Math.Max(0, keyText.Chars);
         return true;
     }
 
+    private void ReleaseTerminalKeys()
+    {
+        foreach (int key in _ghosttyKeysDown.Keys.ToArray()) GhosttyKeyUp(key);
+        _ghosttyCharsToSkip = 0;
+        _ghosttyHighSurrogate = '\0';
+    }
+
     private void GhosttyKeyUp(int vk)
     {
         if (!_ghosttyKeysDown.Remove(vk, out var targets)) return;
         bool ctrl = KeyDown(VK_CONTROL), shift = KeyDown(VK_SHIFT), alt = KeyDown(VK_MENU);
-        uint mods = (shift ? 1u : 0) | (ctrl ? 2u : 0) | (alt ? 4u : 0)
-            | (KeyDown(0x5B) || KeyDown(0x5C) ? 8u : 0)
-            | ((GetKeyState(0x14) & 1) != 0 ? 16u : 0) | ((GetKeyState(0x90) & 1) != 0 ? 32u : 0);
         foreach (var target in targets)
         {
-            if (target.Session.InputClosed) continue;
+            if (target.Pane.S.InputClosed) continue;
             try
             {
-                if (HasSemanticInput(target.Session))
-                {
-                    SendOwnerKey(target.Pane,target.Session,(uint)vk,0,target.AltGr ? mods & ~6u : mods,target.Text,target.Unshifted,target.Consumed,
-                        ctrl && !target.AltGr,shift,alt && !target.AltGr,target.Unicode);
-                    continue;
-                }
-                byte[] bytes;
-                lock (target.Session.SyncRoot)
-                {
-                    var core = (GhosttyTerminalCore)target.Session.Emulator;
-                    bytes = core.Win32InputMode ? Encoding.UTF8.GetBytes(Win32KeyTextSequence(vk, false,
-                        ctrl && !target.AltGr, shift, alt && !target.AltGr, target.Unicode))
-                        : core.EncodeKey((uint)vk, 0, target.AltGr ? mods & ~6u : mods, target.Text, target.Unshifted, target.Consumed);
-                }
-                if (bytes.Length > 0) SessionInput.TryWrite(target.Session, bytes);
+                uint mods = KeyModifiers(ctrl && !target.AltGr, shift, alt && !target.AltGr);
+                SendTerminalKey(target.Pane, target.Press with { Action = 0, Modifiers = mods });
             }
             catch (ObjectDisposedException) { } // the originating pane closed while the key was held
         }

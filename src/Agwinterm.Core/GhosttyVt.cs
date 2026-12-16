@@ -33,26 +33,32 @@ public sealed unsafe class GhosttyVt : IDisposable
         RefreshInfo(); return checked((int)added);
     }
     /// <summary>Encode using current native modes. Caller holds the terminal mutation lock.</summary>
-    public byte[] EncodeKey(uint virtualKey, uint action, uint modifiers, string text = "", uint unshifted = 0, uint consumed = 0)
+    public byte[] EncodeKey(uint virtualKey, uint action, uint modifiers, string text = "", uint unshifted = 0, uint consumed = 0,
+        uint scanCode = 0, uint controlState = 0, ReadOnlySpan<char> windowsText = default)
     {
         CheckAlive();
         int textLength = Encoding.UTF8.GetByteCount(text);
         if (textLength > 4096) throw new ArgumentOutOfRangeException(nameof(text));
         Span<byte> input = textLength <= 128 ? stackalloc byte[128] : new byte[textLength];
         Encoding.UTF8.GetBytes(text, input);
+        if (windowsText.Length > 128) throw new ArgumentOutOfRangeException(nameof(windowsText));
+        if (!Win32InputMode || virtualKey == 0) windowsText = default;
         Span<byte> output = stackalloc byte[256];
+        fixed (char* units = windowsText)
         fixed (byte* bytes = input)
         {
             int result; nuint length;
             fixed (byte* destination = output)
                 result = GhosttyNative.Key(_handle, virtualKey, action, modifiers, consumed, unshifted,
-                    bytes, (nuint)textLength, destination, (nuint)output.Length, out length);
+                    bytes, (nuint)textLength, scanCode, controlState, units, (nuint)windowsText.Length,
+                    destination, (nuint)output.Length, out length);
             if (result != -3) { GhosttyNative.Check(result); return output[..checked((int)length)].ToArray(); }
             if (length > 65536) throw new InvalidDataException("Encoded key exceeds the input limit.");
             byte[] expanded = GC.AllocateUninitializedArray<byte>(checked((int)length));
             fixed (byte* destination = expanded)
                 GhosttyNative.Check(GhosttyNative.Key(_handle, virtualKey, action, modifiers, consumed, unshifted,
-                    bytes, (nuint)textLength, destination, (nuint)expanded.Length, out length));
+                    bytes, (nuint)textLength, scanCode, controlState, units, (nuint)windowsText.Length,
+                    destination, (nuint)expanded.Length, out length));
             return expanded;
         }
     }

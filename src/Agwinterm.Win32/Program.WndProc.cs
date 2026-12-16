@@ -216,9 +216,7 @@ internal partial class Program
                 _imeComposing = false;
                 _imePosition = null;
                 _printScreenDownSeen = false;
-                foreach (int key in _ghosttyKeysDown.Keys.ToArray()) GhosttyKeyUp(key);
-                _ghosttyCharsToSkip = 0; _ghosttyHighSurrogate = '\0';
-                if (_isQuickWindow) ReleaseQuickKeys();
+                ReleaseTerminalKeys();
                 _altArmed = false;
                 DropCaret();
                 return IntPtr.Zero;
@@ -410,7 +408,6 @@ internal partial class Program
                     _printScreenDownSeen = false;
                 }
                 // win32-input-mode: emit the paired key-UP (Alt releases arrive as WM_SYSKEYUP).
-                Win32KeyUp((int)wParam);
                 GhosttyKeyUp(NativeKeyText.ResolveKey((int)wParam, lParam));
                 // Windows can omit the first Shift-up when both sides are held.
                 // Once neither is down, retire both identities so the omitted
@@ -436,6 +433,9 @@ internal partial class Program
                 break;
 
             case WM_CAPTURECHANGED:
+                if (lParam == hwnd) break; // Reasserting capture on this window keeps the current gesture.
+                for (int i = 0; i < _mousePressTargets.Length; i++)
+                    ForwardMouseRelease(i, null);
                 _copyPressed = null;
                 if (_sidebarResizing) FinishSidebarResize();
                 if (_selecting)
@@ -483,7 +483,6 @@ internal partial class Program
                 {
                     char c = (char)wParam;
                     if (_ghosttyCharsToSkip > 0) { _ghosttyCharsToSkip--; return IntPtr.Zero; }
-                    if (_kittyAteChar) { _kittyAteChar = false; return IntPtr.Zero; }   // OnKeyDown already CSI-u-encoded this key
                     if (_menuAteChar || _menuLevels.Count > 0 || _menuBarFocus >= 0) { _menuAteChar = false; return IntPtr.Zero; }   // the menu's key-down made this char (MenuBar.cs)
                     if (CloseExitedOverlayOnKey()) return IntPtr.Zero;   // the any-key close of an exited --wait overlay (cover, else the focused pane's — P5)
                     if ((int)c == 13 && TryCloseExitHoldOnEnter()) return IntPtr.Zero;
@@ -503,19 +502,8 @@ internal partial class Program
                         return IntPtr.Zero;
                     }
                     if (_chromeFocus) return IntPtr.Zero;
-                    // win32-input-mode encodes the char in the key-down sequence's Uc field, so
-                    // sending it again here would duplicate it for this pane. Checked HERE, below the
-                    // overlay handlers, not above them: while the action palette / settings dropdown /
-                    // search bar is up it owns the keyboard, and dropping its characters made all
-                    // three impossible to type into whenever the pane's program had ?9001 on — which
-                    // ConPTY enables, so any pane running Claude Code did it. The overlay opened,
-                    // arrows and Enter worked (those are handled in OnKeyDown, above this path), but
-                    // no text ever arrived.
-                    // Ghostty suppresses only characters paired with an encoded key-down.
-                    // Unpaired WM_CHAR (IME/Unicode injection) still needs to reach ConPTY.
-                    if (c >= 0x20 && c != 0x7f && TryGhosttyCharacter(c)) return IntPtr.Zero;
-                    if (ActiveSurface()?.S.Emulator.Win32InputMode == true) return IntPtr.Zero;
-                    if (c >= 0x20 && c != 0x7f) Send(c.ToString());
+                    // Paired characters were consumed above. Deliver standalone IME/Unicode text once.
+                    if (c >= 0x20 && c != 0x7f) GhosttyCharacter(c);
                     return IntPtr.Zero;
                 }
 
@@ -596,20 +584,9 @@ internal partial class Program
                     // Ctrl+click on a hovered link opens it (never starts a selection or reaches the app).
                     if (KeyDown(VK_CONTROL) && UpdateLinkHover(mx, my) && _linkUrl is { } lurl) { OpenLink(lurl); return IntPtr.Zero; }
                     bool shiftDn = KeyDown(VK_SHIFT);
-                    if (!shiftDn && ActiveSurface() is { S.Emulator.MouseReporting: true } mousePane)
-                    {
-                        if (mousePane.HasSel)
-                        {
-                            mousePane.ClearSel();
-                            RequestRedraw();
-                        }
-                        SendMousePx(0, lParam, true);
-                        SetCapture(hwnd);
-                        return IntPtr.Zero;
-                    }
-                    // Text selection (app not grabbing the mouse, or Shift held to override).
                     if (PaneAt(mx, my) is { } h0)
                     {
+                        if (ForwardMousePress(h0.pane, 0, lParam)) return IntPtr.Zero;
                         var (line, col) = CellAtPx(h0.pane, h0.ox, h0.oy, h0.cw, h0.ch, mx, my);
                         if (wordClick is { } click && click.Pane == h0.pane && click.Line == line &&
                             click.Column == col && Environment.TickCount64 - click.Time < 400)
@@ -671,8 +648,8 @@ internal partial class Program
                     sp?.EndSelectionGesture();
                     return IntPtr.Zero;
                 }
-                if (InContent(lParam)) { SendMousePx(0, lParam, false); }
-                ReleaseCapture(); return IntPtr.Zero;
+                ForwardMouseRelease(0, lParam);
+                return IntPtr.Zero;
 
             case WM_LBUTTONDBLCLK:
                 {
@@ -686,8 +663,10 @@ internal partial class Program
                         var item = RowAt(my);
                         if (item is not null) { StartRename(item); return IntPtr.Zero; }
                     }
-                    else if (PaneAt(mx, my) is { } h0)  // double-click selects the word
+                    else if (PaneAt(mx, my) is { } h0)
                     {
+                        // A captured Shift double-click is the application's second press.
+                        if (KeyDown(VK_SHIFT) && ForwardMousePress(h0.pane, 0, lParam)) return IntPtr.Zero;
                         var (line, col) = CellAtPx(h0.pane, h0.ox, h0.oy, h0.cw, h0.ch, mx, my);
                         SelectWord(h0.pane, line, col);
                         _lastWordClick = (h0.pane, line, col, Environment.TickCount64);
@@ -699,26 +678,34 @@ internal partial class Program
                     }
                     return IntPtr.Zero;
                 }
-            case WM_MBUTTONDOWN: if (InContent(lParam)) SendMousePx(1, lParam, true); return IntPtr.Zero;
-            case WM_MBUTTONUP: if (InContent(lParam)) SendMousePx(1, lParam, false); return IntPtr.Zero;
+            case WM_MBUTTONDOWN:
+                if (PaneAt(DipX(lParam), DipY(lParam)) is { } middle) ForwardMousePress(middle.pane, 1, lParam);
+                return IntPtr.Zero;
+            case WM_MBUTTONUP:
+                ForwardMouseRelease(1, lParam);
+                return IntPtr.Zero;
             case WM_RBUTTONDOWN:
                 if (InContent(lParam))
                 {
-                    var em2 = _session?.Emulator;
+                    var target = PaneAt(DipX(lParam), DipY(lParam))?.pane ?? ActiveSurface();
                     // Paste-on-right-click (when enabled) wins over app mouse reporting: TUIs like
                     // Claude Code keep mouse mode on the whole time, which used to make the setting
                     // dead exactly where pasting matters most. Apps that need the right button can
                     // still get it by turning the setting off.
-                    if (_config.RightClickPaste && (PaneAt(DipX(lParam), DipY(lParam))?.pane ?? ActiveSurface()) is { } pp)
-                        PasteInto(pp);
-                    else if (em2 is not null && em2.MouseReporting) { SendMousePx(2, lParam, true); _rbtnForwarded = true; }
+                    if (target is null) return IntPtr.Zero;
+                    if (_config.RightClickPaste) PasteInto(target);
+                    else ForwardMousePress(target, 2, lParam);
                     return IntPtr.Zero;
                 }
                 break; // sidebar/chrome: let DefWindowProc raise WM_CONTEXTMENU so the row menu shows
             case WM_RBUTTONUP:
                 // Only send the release if we forwarded the press — a paste must not leak an
                 // orphan button-2 release into the app.
-                if (InContent(lParam)) { if (_rbtnForwarded) { _rbtnForwarded = false; SendMousePx(2, lParam, false); } return IntPtr.Zero; }
+                if (_mousePressTargets[2].Pane is not null || InContent(lParam))
+                {
+                    ForwardMouseRelease(2, lParam);
+                    return IntPtr.Zero;
+                }
                 break; // sidebar/chrome: fall through to DefWindowProc -> WM_CONTEXTMENU
 
             case WM_MOUSEMOVE:
@@ -779,10 +766,20 @@ internal partial class Program
                         }
                         return IntPtr.Zero;
                     }
-                    var em = _session?.Emulator;
-                    if (em is not null && em.MouseReportsMotion && InContent(lParam))
-                        SendMousePx(32 + (((long)wParam & MK_LBUTTON) != 0 ? 0 :
-                            ((long)wParam & 0x10) != 0 ? 1 : ((long)wParam & 2) != 0 ? 2 : 3), lParam, true);
+                    int button = ((long)wParam & MK_LBUTTON) != 0 ? 0 :
+                        ((long)wParam & 0x10) != 0 ? 1 : ((long)wParam & 2) != 0 ? 2 : 3;
+                    if (button < 3)
+                    {
+                        if (_mousePressTargets[button].Pane is { S.Emulator.MouseReportsMotion: true } drag)
+                        {
+                            _mousePressTargets[button].Point = lParam;
+                            SendMousePx(drag, 32 + button, lParam, true);
+                        }
+                    }
+                    else if (PaneAt(DipX(lParam), DipY(lParam)) is { } hover &&
+                        hover.pane.S.Emulator.MouseMotion && ReportMouse(hover.pane.S.Emulator))
+                        SendMouseTo(hover.pane, (hover.ox, hover.oy, hover.cw, hover.ch), 35,
+                            DipX(lParam), DipY(lParam), LoWord(lParam), HiWord(lParam), true);
                     return IntPtr.Zero;
                 }
 
@@ -816,7 +813,7 @@ internal partial class Program
                     if (PaneAt(pt.x, pt.y) is { } under)
                     {
                         var p = under.pane;
-                        if (p.S.Emulator.MouseReporting)
+                        if (ReportMouse(p.S.Emulator))
                         {
                             // Preserve the selection. Reconciliation follows the actual output,
                             // not wheel direction: the child decides how much content moves.

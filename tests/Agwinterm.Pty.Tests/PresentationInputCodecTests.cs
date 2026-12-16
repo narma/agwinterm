@@ -37,6 +37,68 @@ public class PresentationInputCodecTests
         }
     }
     [Fact]
+    public async Task OwnerFollowsKittyPushPopWithinWin32InputMode()
+    {
+        using var core = new Agwinterm.Core.GhosttyTerminalCore(20, 5);
+        var enter = new TerminalInput.Key(13, 1, 1, "", 0, 0, 13, 16, 28);
+        using var wire = new MemoryStream(PresentationInputCodec.Encode(enter, "owner", 2, 1));
+        var decoded = await PresentationInputCodec.ReadAsync(wire, "owner", 2, 0, default);
+        var key = Assert.IsType<TerminalInput.Key>(decoded.Input);
+        string Encode(TerminalInput input) => System.Text.Encoding.UTF8.GetString(OwnerInputQueue.Encode(core, input));
+
+        core.Feed("\u001b[?9001h"u8);
+        Assert.Equal("\u001b[13;28;13;1;16;1_", Encode(key));
+        Assert.Equal("\u001b[13;28;13;1;16;1_", Encode(key with { Action = 2 }));
+        Assert.Equal("\u001b[13;28;13;0;16;1_", Encode(key with { Action = 0 }));
+        core.Feed("\u001b[>3u"u8);
+        Assert.Equal("\u001b[13;2u", Encode(key));
+        core.Feed("\u001b[<u"u8);
+        Assert.Equal("\u001b[13;28;13;1;16;1_", Encode(key));
+        core.Feed("\u001b[?9001l"u8);
+        Assert.Equal("\u001b[27;2;13~", Encode(key));
+    }
+
+    [Fact]
+    public void OwnerHonorsModifyOtherKeysUnderConPtyUntilReset()
+    {
+        using var core = new Agwinterm.Core.GhosttyTerminalCore(20, 5);
+        var enter = new TerminalInput.Key(13, 1, 2, "", 0, 0, 10, 8, 28);
+        string Encode(uint action = 1) =>
+            System.Text.Encoding.ASCII.GetString(OwnerInputQueue.Encode(core, enter with { Action = action }));
+
+        core.Feed("\u001b[?9001h\u001b[>4;2m"u8);
+        Assert.Equal("\u001b[27;5;13~", Encode());
+        Assert.Equal("\u001b[27;5;13~", Encode(2));
+        Assert.Empty(Encode(0));
+        core.Feed("\u001b[>3u"u8);
+        Assert.Equal("\u001b[13;5u", Encode());
+        core.Feed("\u001b[<u"u8);
+        Assert.Equal("\u001b[27;5;13~", Encode());
+        core.Feed("\u001b[>4;0m"u8);
+        Assert.Equal("\u001b[13;28;10;1;8;1_", Encode());
+        Assert.Equal("\u001b[13;28;10;0;8;1_", Encode(0));
+    }
+
+    [Fact]
+    public void Win32RecordsPreserveTranslatedUnitsAndBypassCommittedText()
+    {
+        using var core = new Agwinterm.Core.GhosttyTerminalCore(20, 5);
+        core.Feed("\u001b[?9001h"u8);
+        string Encode(TerminalInput.Key key) => System.Text.Encoding.UTF8.GetString(OwnerInputQueue.Encode(core, key));
+
+        Assert.Equal("\u001b[32;57;0;1;8;1_", Encode(new(32, 1, 2, " ", ' ', 0, 0, 8, 57)));
+        Assert.Equal("\u001b[65;30;1092;1;0;1_", Encode(new(65, 1, 0, "ф", 'ф', 0, 'ф', 0, 30)));
+        Assert.Equal("\u001b[88;45;39;1;0;1_\u001b[88;45;120;1;0;1_",
+            Encode(new(88, 1, 0, "'x", 'x', 0, 0, 0, 45, "'x")));
+        Assert.Equal("\u001b[17;29;0;1;260;1_", Encode(new(0xA3, 1, 2, "", 0, 0, 0, 0x100, 29)));
+        Assert.Equal("\u001b[13;28;13;1;256;1_", Encode(new(13, 1, 0, "", 0, 0, 13, 0x100, 28)));
+        Assert.Equal("\u001b[65;30;65;1;160;1_", Encode(new(65, 1, 48, "A", 'a', 0, 'A', 0, 30)));
+        Assert.Equal("\u001b[65;30;55357;1;0;1_\u001b[65;30;56832;1;0;1_",
+            Encode(new(65, 1, 0, "😀", 'a', 0, 0, 0, 30, "😀")));
+        Assert.Equal("漢😀", Encode(new(0, 1, 0, "漢😀", '漢', 0, 0, 0, 0, "漢😀")));
+    }
+
+    [Fact]
     public async Task DisplayMutationIsDistinctFromRawChildInput()
     {
         byte[] bytes=[27,(byte)'[',(byte)'2',(byte)'J'];

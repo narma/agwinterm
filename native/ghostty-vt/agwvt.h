@@ -68,6 +68,7 @@ AGWVT_API int agwvt_paste(AgwVt* vt, uint8_t* text, size_t text_length, uint8_t*
 // Windows physical key identity; modifiers use Ghostty's Shift/Ctrl/Alt/Super bits.
 AGWVT_API int agwvt_key(AgwVt* vt, uint32_t vk, uint32_t action, uint32_t mods,
     uint32_t consumed, uint32_t unshifted, const uint8_t* text, size_t text_length,
+    uint32_t scan, uint32_t control, const uint16_t* units, size_t unit_count,
     uint8_t* output, size_t capacity, size_t* length);
 AGWVT_API int agwvt_cursor(AgwVt* vt, uint32_t* col, uint32_t* row, uint32_t* visible, uint32_t* shape);
 AGWVT_API int agwvt_cursor_default(AgwVt* vt, uint32_t style, uint32_t blink);

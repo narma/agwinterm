@@ -64,8 +64,9 @@ public sealed class GhosttyTerminalCore : ITerminalCore, IDisposable
         _cols = _vt.Columns; _rows = _vt.Rows; _historyRow = new Cell[_cols];
         _hostImages.Clear(); _hostPlacements.Clear(); Invalidate();
     }
-    public byte[] EncodeKey(uint virtualKey, uint action, uint modifiers, string text = "", uint unshifted = 0, uint consumed = 0)
-        => _vt.EncodeKey(virtualKey, action, modifiers, text, unshifted, consumed);
+    public byte[] EncodeKey(uint virtualKey, uint action, uint modifiers, string text = "", uint unshifted = 0, uint consumed = 0,
+        uint scanCode = 0, uint controlState = 0, ReadOnlySpan<char> windowsText = default)
+        => _vt.EncodeKey(virtualKey, action, modifiers, text, unshifted, consumed, scanCode, controlState, windowsText);
     public byte[] EncodeMouse(uint action, uint button, uint modifiers, float x, float y, uint cw, uint ch)
         => _vt.EncodeMouse(action, button, modifiers, x, y, cw, ch);
     public byte[] EncodePaste(string text) => _vt.EncodePaste(text);
@@ -140,6 +141,8 @@ public sealed class GhosttyTerminalCore : ITerminalCore, IDisposable
     public bool MouseSgrPixels => Mode(4);
     public bool MouseReporting => MouseClick || MouseDrag || MouseMotion || Mode(8);
     public bool MouseReportsMotion => MouseDrag || MouseMotion;
+    internal uint MouseShiftModes => _vt.Modes & TerminalFrameState.ShiftMouseMask;
+    public bool? MouseShiftCapture => TerminalFrameState.ReadMouseShiftCapture(MouseShiftModes);
     public bool BracketedPaste => Mode(5);
     public bool FocusReporting => Mode(6);
     public bool SynchronizedOutput => _vt.IsSynchronizedOutputHeld;
@@ -277,6 +280,7 @@ public sealed class GhosttyTerminalCore : ITerminalCore, IDisposable
         foreach (var (mode, enabled) in new[] { (25, CursorVisible), (1000, MouseClick), (1002, MouseDrag), (1003, MouseMotion),
             (1006, MouseSgr), (1016, MouseSgrPixels), (2004, BracketedPaste), (1004, FocusReporting), (9001, Win32InputMode) })
             text.Append($"\u001b[?{mode}{(enabled ? 'h' : 'l')}");
+        if (MouseShiftCapture is bool capture) text.Append(capture ? "\u001b[>1s" : "\u001b[>0s");
         text.Append($"\u001b[={KeyboardFlags}u");
         return text.ToString();
     }

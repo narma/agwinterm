@@ -6,12 +6,12 @@ using Google.Protobuf;
 
 namespace Agwinterm.Pty;
 
-/// <summary>Revision 4 adds concealed text to decorated run-length encoded cells.
+/// <summary>Revision 5 carries the pane's XTSHIFTESCAPE preference.
 /// A delta always names its exact base. Both peers cap records before allocating, and
 /// a reader never publishes a partially decoded viewport. No native or VT state crosses.</summary>
 internal static class PresentationFrameCodec
 {
-    public const uint Revision = 4;
+    public const uint Revision = 5;
     public const int MaximumBytes = 16 * 1024 * 1024;
     private const int MaximumStringBytes = 64 * 1024;
     private static readonly UTF8Encoding Utf8 = new(false, true);
@@ -101,6 +101,7 @@ internal static class PresentationFrameCodec
         if (h.Revision != Revision || h.Incarnation != incarnation || h.AttachmentEpoch != epoch || epoch == 0 ||
             h.Sequence == 0 || h.Sequence > long.MaxValue || h.BaseSequence >= h.Sequence || h.TerminalGeneration < 0 ||
             h.ScrollGeneration < 0 || h.CursorShape > 6 || h.KeyboardFlags > int.MaxValue || (h.Modes & ~TerminalFrameState.KnownModes) != 0 ||
+            (h.Modes & TerminalFrameState.ShiftMouseMask) == TerminalFrameState.ShiftMouseMask ||
             h.Cols is < 1 or > 32768 || h.Rows is < 1 or > 32768 ||
             (ulong)h.Cols*h.Rows > TerminalFrame.MaximumCells || h.HistoryRows > int.MaxValue || h.ScrollOffset > h.HistoryRows ||
             h.CursorCol >= h.Cols || h.CursorRow >= h.Rows || h.ScrollTop >= h.Rows || h.ScrollBottom >= h.Rows ||

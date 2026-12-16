@@ -15,7 +15,18 @@ public sealed record TerminalFrameState(int Columns, int Rows, int HistoryRows, 
     // The resolved frame background also has a color when the application
     // never issued OSC 11. Only a real override takes precedence over pane styling.
     public const uint DynamicBackgroundMode = 1u << 9;
-    public const uint KnownModes = (DynamicBackgroundMode << 1) - 1;
+    // XTSHIFTESCAPE bits are shared with agwvt_info. Neither means the pane default.
+    public const uint CaptureShiftMode = 1u << 10;
+    public const uint BypassShiftMode = 1u << 11;
+    public const uint ShiftMouseMask = CaptureShiftMode | BypassShiftMode;
+    public const uint KnownModes = (BypassShiftMode << 1) - 1;
+
+    internal static bool? ReadMouseShiftCapture(uint modes) => (modes & ShiftMouseMask) switch
+    {
+        CaptureShiftMode => true,
+        BypassShiftMode => false,
+        _ => null
+    };
 }
 
 /// <summary>

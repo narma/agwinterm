@@ -193,6 +193,12 @@ bar when nothing else bound it), **Ctrl+Shift+D** (dashboard), **Ctrl+`** (quick
   follows the normal keymap / terminal path. Use `unmap ctrl+d` for one chord, or `unmap a | b` for
   several. Reload with **File → Reload Keymap** or `agwintermctl keymap reload`.
 
+  **Shift+drag** normally selects text locally when an application uses the
+  mouse. Applications can request Shift clicks, dragging and scrolling with
+  XTSHIFTESCAPE (`CSI > 1 s`). **Alt+Shift+drag** still selects a rectangle
+  locally. With `CSI > 0 s`, Shift bypasses mouse reporting, including the
+  wheel. Ctrl+wheel still zooms and right-click paste keeps its configured priority.
+
   **Shift+Left/Right/Up/Down** starts or extends terminal text selection from the
   cursor (or the existing selection). Reversing direction shrinks the selection;
   typing resumes terminal input. This also works in full-screen terminal programs.

@@ -80,6 +80,32 @@ public class ConPtyConnectionTests
     }
 
     [Fact]
+    public void PowerShellReadsShiftEnterAndCtrlSpaceAsDistinctWin32Chords()
+    {
+        using var conn = ConPtyConnection.Spawn(ConPtyApi.RequireBundled(BundledDir),
+            "powershell.exe -NoProfile -Command \"[Console]::WriteLine('ready-for-chords'); " +
+            "1..2 | ForEach-Object { $k = [Console]::ReadKey($true); " +
+            "[Console]::WriteLine(('chord={0}:{1}:{2}' -f [int]$k.Key, [int]$k.KeyChar, $k.Modifiers)) }; " +
+            "[Console]::WriteLine('chords-done')\"",
+            Environment.CurrentDirectory, environment: null, 80, 24, deElevate: false);
+        using var core = new Agwinterm.Core.GhosttyTerminalCore(80, 24);
+        core.Feed("\u001b[?9001h"u8);
+        string output = ReadAsTerminal(conn, "chords-done", ("ready-for-chords", () =>
+        {
+            void Send(TerminalInput.Key key)
+            {
+                conn.WriterStream.Write(OwnerInputQueue.Encode(core, key));
+                conn.WriterStream.Write(OwnerInputQueue.Encode(core, key with { Action = 0 }));
+            }
+            Send(new(13, 1, 1, "", 0, 0, 13, 16, 28));
+            Send(new(32, 1, 2, " ", ' ', 0, 0, 8, 57));
+            conn.WriterStream.Flush();
+        }));
+        Assert.Contains("chord=13:13:Shift", output);
+        Assert.Contains("chord=32:0:Control", output);
+    }
+
+    [Fact]
     public void GhosttyCannotSilentlyFallBackToInbox()
     {
         string dir = Directory.CreateTempSubdirectory("agw-required-conpty-").FullName;

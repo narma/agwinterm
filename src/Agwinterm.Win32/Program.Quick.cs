@@ -126,7 +126,7 @@ internal partial class Program
         bool restoreFocus = !blur && GetForegroundWindow() == _hwnd;
         _quickVisible = false; _quickPinned = false;
         _quickAutoHiddenAt = blur ? Environment.TickCount64 : 0;
-        ReleaseQuickKeys(); CancelLeader(); CloseSearch();
+        ReleaseTerminalKeys(); CancelLeader(); CloseSearch();
         _selecting = false; _selPane = null; StopSelAutoscroll();
         if (GetCapture() == _hwnd) ReleaseCapture();
         ShowWindow(_hwnd, 0 /* SW_HIDE */);
@@ -145,22 +145,6 @@ internal partial class Program
         DestroyWindow(host._hwnd);
         host._brush?.Dispose(); host._rt?.Dispose();
         _quickHost = null;
-    }
-
-    private void ReleaseQuickKeys()
-    {
-        int[] keys = _win32KeysDown.ToArray();
-        _win32KeysDown.Clear(); _kittyAteChar = false;
-        // Exit can race focus loss. Releasing best-effort key state must never prevent hiding
-        // the panel or dropping its system caret when the PTY has already closed.
-        try
-        {
-            if (_quick is { } p && !p.S.HasExited && p.S.Emulator.Win32InputMode)
-                foreach (int vk in keys)
-                    p.S.Write(System.Text.Encoding.UTF8.GetBytes($"\x1b[{vk};{MapVirtualKeyW((uint)vk, 0)};0;0;0;1_"));
-        }
-        catch (InvalidOperationException) { }
-        catch (System.IO.IOException) { }
     }
 
     private bool QuickActionAllowed(string action)

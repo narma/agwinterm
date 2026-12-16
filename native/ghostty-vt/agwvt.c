@@ -348,9 +348,9 @@ static int capture_links(AgwVt* vt, LinkEntry** out) {
 uint32_t agwvt_abi(uint32_t* cell_size, uint32_t* info_size) {
     if (cell_size) *cell_size = sizeof(AgwVtCell);
     if (info_size) *info_size = sizeof(AgwVtInfo);
-    return 11;
+    return 12;
 }
-const char* agwvt_revision(void) { return "0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec"; }
+const char* agwvt_revision(void) { return "58deb5fb92503433c9da25047f9e7932b0ef1a2c"; }
 static void reply(GhosttyTerminal terminal, void* context, const uint8_t* data, size_t len) {
     (void)terminal;
     AgwVt* vt = context;
@@ -371,7 +371,7 @@ static bool terminal_size(GhosttyTerminal terminal, void* context, GhosttySizeRe
 }
 static GhosttyString terminal_version(GhosttyTerminal terminal, void* context) {
     (void)terminal; (void)context;
-    static const uint8_t version[] = "Agwinterm (libghostty-vt 1.0.0)";
+    static const uint8_t version[] = "Agwinterm (libghostty-vt 1.1.0)";
     return (GhosttyString){ .ptr = version, .len = sizeof(version) - 1 };
 }
 static void bell(GhosttyTerminal terminal, void* context) {
@@ -608,6 +608,10 @@ int agwvt_select_bounds(AgwVt* vt, uint32_t kind, uint32_t col, uint32_t row,
     } else if (kind == 1) {
         GhosttyTerminalSelectLineOptions options = GHOSTTY_INIT_SIZED(GhosttyTerminalSelectLineOptions);
         options.ref = ref;
+        // A non-null empty trim set preserves indentation like a line gesture.
+        // NULL would select Ghostty's default whitespace trimming.
+        options.whitespace = &(const uint32_t){0};
+        options.whitespace_len = 0;
         TRY(ghostty_terminal_select_line(vt->terminal, &options, &selection));
     } else {
         TRY(ghostty_terminal_select_output(vt->terminal, &ref, &selection));
@@ -730,6 +734,7 @@ int agwvt_new(uint32_t cols, uint32_t rows, AgwVtEvent event, void* context, Agw
     if (!result) result = ghostty_key_encoder_new(&vt->allocator, &vt->key_encoder);
     if (!result) result = ghostty_key_event_new(&vt->allocator, &vt->key_event);
     if (!result) result = ghostty_mouse_encoder_new(&vt->allocator, &vt->mouse_encoder);
+    if (!result) result = ghostty_mouse_encoder_set(vt->mouse_encoder, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, &(bool){true});
     if (!result) result = ghostty_mouse_event_new(&vt->allocator, &vt->mouse_event);
     if (!result) result = configure_terminal(vt, 1);
     GhosttyPoint top = { .tag = GHOSTTY_POINT_TAG_ACTIVE, .value = { .coordinate = { .x = 0, .y = 0 } } };
@@ -903,6 +908,11 @@ int agwvt_info(AgwVt* vt, AgwVtInfo* out) {
         TRY(ghostty_terminal_get(vt->terminal, GHOSTTY_TERMINAL_DATA_MODE, &mode));
         if (mode.value) out->modes |= 1u << i;
     }
+    // XTSHIFTESCAPE is tri-state. Keep the application default until explicitly set.
+    bool capture_shift;
+    int result = ghostty_terminal_get(vt->terminal, GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE, &capture_shift);
+    if (result == GHOSTTY_SUCCESS) out->modes |= 1u << (capture_shift ? 10 : 11);
+    else if (result != GHOSTTY_NO_VALUE) return result;
     return GHOSTTY_SUCCESS;
 }
 extern int agwinterm_ghostty_prepend_history(GhosttyTerminal destination, GhosttyTerminal source, uint32_t max_rows, size_t* added);
@@ -1239,8 +1249,10 @@ int agwvt_paste(AgwVt* vt, uint8_t* text, size_t text_length, uint8_t* output, s
 }
 int agwvt_key(AgwVt* vt, uint32_t vk, uint32_t action, uint32_t mods,
     uint32_t consumed, uint32_t unshifted, const uint8_t* text, size_t text_length,
+    uint32_t scan, uint32_t control, const uint16_t* units, size_t unit_count,
     uint8_t* output, size_t capacity, size_t* length) {
     if (!vt || action > 2 || mods > 1023 || consumed > 1023 || text_length > 4096 ||
+        unit_count > 128 || (unit_count && (!units || !vk || vk > 255 || scan > 65535)) ||
         (!text && text_length) || (!output && capacity) || !length) return GHOSTTY_INVALID_VALUE;
     TRY(ghostty_key_encoder_set_from_terminal(vt->key_encoder, vt->terminal));
     // Alternate keys are a pure enhancement, not a request to disambiguate.
@@ -1250,14 +1262,54 @@ int agwvt_key(AgwVt* vt, uint32_t vk, uint32_t action, uint32_t mods,
     GhosttyKittyKeyFlags keyboard;
     TRY(ghostty_terminal_get(vt->terminal, GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS, &keyboard));
     if (keyboard == GHOSTTY_KITTY_KEY_REPORT_ALTERNATES) {
-        GhosttyKittyKeyFlags legacy = GHOSTTY_KITTY_KEY_DISABLED;
-        TRY(ghostty_key_encoder_set(vt->key_encoder, GHOSTTY_KEY_ENCODER_OPT_KITTY_FLAGS, &legacy));
+        keyboard = GHOSTTY_KITTY_KEY_DISABLED;
+        TRY(ghostty_key_encoder_set(vt->key_encoder, GHOSTTY_KEY_ENCODER_OPT_KITTY_FLAGS, &keyboard));
     }
     TRY(ghostty_key_event_set_action(vt->key_event, (GhosttyKeyAction)action));
     TRY(ghostty_key_event_set_key(vt->key_event, windows_key(vk)));
     TRY(ghostty_key_event_set_mods(vt->key_event, (GhosttyMods)mods));
     TRY(ghostty_key_event_set_consumed_mods(vt->key_event, (GhosttyMods)consumed));
     TRY(ghostty_key_event_set_unshifted_codepoint(vt->key_event, unshifted));
+    // set_from_terminal resets WIN32_INPUT. Keep Ghostty's Kitty precedence,
+    // except for the alternates-only workaround above. A zero unit is explicit
+    // (e.g. Ctrl+Space), whereas no units means text/IME or a non-Windows key.
+    // ConPTY keeps 9001 set even when a VT application requests modifyOtherKeys.
+    // set_from_terminal already enabled level 2 in the legacy encoder.
+    bool modify_other_keys = false;
+    if (unit_count && !keyboard) {
+        TRY(ghostty_terminal_get(vt->terminal, GHOSTTY_TERMINAL_DATA_MODIFY_OTHER_KEYS_STATE_2, &modify_other_keys));
+    }
+    if (unit_count && !keyboard && !modify_other_keys) {
+        const bool enabled = true;
+        TRY(ghostty_key_encoder_set(vt->key_encoder, GHOSTTY_KEY_ENCODER_OPT_WIN32_INPUT, &enabled));
+        // WM_KEY* uses generic modifier VKs. windows_key(vk) above retains
+        // physical identity so the encoder can set the correct side bits.
+        GhosttyKeyEventWin32 win = {
+            .virtual_key = (uint16_t)(vk == VK_LSHIFT || vk == VK_RSHIFT ? VK_SHIFT :
+                vk == VK_LCONTROL || vk == VK_RCONTROL ? VK_CONTROL :
+                vk == VK_LMENU || vk == VK_RMENU ? VK_MENU : vk),
+            .scan_code = (uint8_t)scan,
+            .extended = (control & ENHANCED_KEY) || (scan >> 8) == 0xe0 || vk == VK_RCONTROL || vk == VK_RMENU,
+            .has_unicode_char = true,
+        };
+        // One record per Windows UTF-16 unit, including an uncombined dead
+        // key. Passing the full UTF-8 string would emit plain composed text.
+        TRY(ghostty_key_event_set_utf8(vt->key_event, (GhosttyString){0}));
+        *length = 0;
+        for (size_t i = 0; i < unit_count; i++) {
+            win.unicode_char = units[i];
+            TRY(ghostty_key_event_set_win32(vt->key_event, win));
+            size_t written;
+            // Keep measuring after a short buffer so the caller can retry once.
+            size_t remaining = capacity > *length ? capacity - *length : 0;
+            int result = ghostty_key_encoder_encode(vt->key_encoder, vt->key_event,
+                remaining ? output + *length : NULL, remaining, &written);
+            if (result != GHOSTTY_SUCCESS && result != GHOSTTY_OUT_OF_SPACE) return result;
+            *length += written;
+        }
+        return *length > capacity ? GHOSTTY_OUT_OF_SPACE : GHOSTTY_SUCCESS;
+    }
+    TRY(ghostty_key_event_set_win32(vt->key_event, (GhosttyKeyEventWin32){0}));
     TRY(ghostty_key_event_set_utf8(vt->key_event, (GhosttyString){ .ptr = text, .len = text_length }));
     int result = ghostty_key_encoder_encode(vt->key_encoder, vt->key_event, output, capacity, length);
     TRY(ghostty_key_event_set_utf8(vt->key_event, (GhosttyString){0})); // never retain a managed pointer
