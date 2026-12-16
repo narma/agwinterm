@@ -576,7 +576,7 @@ internal partial class Program
         sb.Append("\nInspired by agterm by umputun.");
         sb.Append("\n\nhttps://github.com/narma/agwinterm");
         // Keep aligned with native/ghostty-vt/pin.json and agwvt.c's terminal version.
-        sb.Append("\n\nTerminal engine: libghostty-vt 1.0.0");
+        sb.Append("\n\nTerminal engine: libghostty-vt 1.1.0");
         sb.Append("\nBy Mitchell Hashimoto and Ghostty contributors.");
         sb.Append("\nhttps://lib.ghostty.org/vt/");
         sb.Append("\n\nLicensed under the MIT License.");

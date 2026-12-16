@@ -1,6 +1,6 @@
 # Terminal identity and capability reports
 
-Agwinterm embeds libghostty-vt 1.0.0, not the Ghostty application. The renderer,
+Agwinterm embeds libghostty-vt 1.1.0, not the Ghostty application. The renderer,
 input handling, clipboard policy and transport determine which engine features
 are available end to end.
 
@@ -30,7 +30,7 @@ Applications can detect extended features through runtime queries.
 
 ## Runtime replies
 
-- XTVERSION reports `Agwinterm (libghostty-vt 1.0.0)`.
+- XTVERSION reports `Agwinterm (libghostty-vt 1.1.0)`.
 - DA1 is `CSI ? 62 ; 22 c`: VT220-level color support. DA2 is `CSI > 1 ; 0 ; 0 c`;
   DA3 has zero unit ID. These conservative library defaults do not claim Sixel,
   printer support, or clipboard access.
@@ -53,11 +53,11 @@ Applications can detect extended features through runtime queries.
   it stops when the window is minimized. Animation needs neither PTY output nor
   repeated hosted frames and never alters selected/copied text or stored cells.
 
-The native adapter ABI is 10. Hosted presentation revision 4 carries decoration and blink
-data in full and delta frames; peers require an exact revision match and reject
-older frames rather than silently losing formatting. GUI and host must be
-updated together. Existing disk buffers remain readable: the added protobuf
-fields default to legacy plain underlining. New history buffers retain color
+The native adapter ABI is 12. Hosted presentation revision 5 carries decoration,
+blink and the per-pane XTSHIFTESCAPE preference in full and delta frames.
+GUI and host require an exact revision match and must be updated together.
+Existing disk buffers remain readable because the added protobuf fields
+default to legacy plain underlining. New history buffers retain color
 sources and shapes when imported at a different width.
 
 XTGETTCAP replies now pass directly through from the native engine; no renderer

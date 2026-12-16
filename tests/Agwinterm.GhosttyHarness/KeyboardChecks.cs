@@ -125,6 +125,21 @@ internal static class KeyboardChecks
         check(Encoding.UTF8.GetString(vt.EncodeKey(0xBA,1,3,":",';',1)) == "\u001b[59:58;6u", "requested alternate key preserved");
         vt.Feed("\u001b[=11u"u8);
         check(Encoding.UTF8.GetString(vt.EncodeKey(0xBA,1,1,":",';',1)) == "\u001b[59;2u", "report all still encodes shifted text as CSI-u");
+
+        vt.Feed("\u001b[=0u\u001b[?9001h"u8);
+        foreach (var (vk, layout, mods, expected) in new (int, nint, uint, string)[] {
+            (0x41, ru, 0, "\u001b[65;30;1092;1;0;1_"),
+            (0x51, de, 64, "\u001b[81;16;64;1;0;1_"),
+            (0x32, us, 1, "\u001b[50;3;64;1;16;1_") })
+        {
+            var key = Translate(vk, layout, mods);
+            byte[] encoded = vt.EncodeKey((uint)vk, 1, key.AltGr ? 0 : mods, key.Text, key.Unshifted,
+                key.Consumed, MapVirtualKeyExW((uint)vk, 0, layout), 0, key.Unicode);
+            check(Encoding.ASCII.GetString(encoded) == expected, $"Win32 layout record for {key.Unicode}");
+        }
+        byte[] longKey = vt.EncodeKey(65, 1, 0, scanCode: 30, windowsText: new string('a', 128));
+        check(Encoding.ASCII.GetString(longKey) == string.Concat(Enumerable.Repeat("\u001b[65;30;97;1;0;1_", 128)),
+            "Win32 input retries a short buffer without losing or duplicating UTF-16 units");
     }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint LoadKeyboardLayoutW(string name, uint flags);
     [DllImport("user32.dll")] private static extern uint MapVirtualKeyExW(uint code, uint type, nint layout);

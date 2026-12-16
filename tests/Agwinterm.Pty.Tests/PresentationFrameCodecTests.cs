@@ -86,6 +86,54 @@ public class PresentationFrameCodecTests
         => PresentationFrameCodec.Decode(bytes[4..],previous,"owner",1);
 
     [Fact]
+    public void ShiftMousePreferenceSurvivesModeOnlyDeltasAndReset()
+    {
+        using var core = new GhosttyTerminalCore(20, 5);
+        using var source = new GhosttyFrameSource(core, new object(), "owner", 1);
+        using var view = new PresentedTerminalView(20, 5);
+        void Publish(bool? expected)
+        {
+            using var next = source.Capture(0, 8, 18)!;
+            using var previous = view.AcquireFrame();
+            byte[] encoded = PresentationFrameCodec.Encode(next, previous);
+            using var decoded = Decode(encoded, previous).Frame;
+            view.Publish(decoded);
+            Assert.Equal(expected, core.MouseShiftCapture);
+            Assert.Equal(expected, view.MouseShiftCapture);
+            if (previous is null)
+            {
+                encoded[9] = 4;
+                Assert.Throws<InvalidDataException>(() => Decode(encoded));
+            }
+        }
+
+        core.Feed("\u001b[?1002h"u8);
+        Publish(null);
+        core.Feed("\u001b[>1s"u8);
+        Publish(true);
+        Assert.True(view.MouseReporting);
+        Assert.Contains("\u001b[>1s", core.DumpModes());
+        core.Feed("\u001b[>0s"u8);
+        Publish(false);
+        Assert.True(view.MouseReporting);
+        Assert.Contains("\u001b[>0s", core.DumpModes());
+        core.Feed("\u001bc"u8);
+        Publish(null);
+        Assert.False(view.MouseReporting);
+    }
+
+    [Fact]
+    public void ContradictoryShiftMousePreferencesAreRejected()
+    {
+        using var valid = Frame(1, Cell.Empty);
+        var state = valid.State with { Modes = TerminalFrameState.CaptureShiftMode | TerminalFrameState.BypassShiftMode };
+        using var invalid = new TerminalFrame(valid.Identity, state, [Cell.Empty]);
+        using var lease = invalid.Acquire();
+        byte[] bytes = PresentationFrameCodec.Encode(lease);
+        Assert.Throws<InvalidDataException>(() => Decode(bytes));
+    }
+
+    [Fact]
     public void FullAndDeltaKeepGraphemesLinksStylesAndOldLease()
     {
         var styled = Cell.Empty with { Rune = 0x4e2d, Width = 2, Grapheme = "中\u0301", Attributes = CellAttributes.Bold,

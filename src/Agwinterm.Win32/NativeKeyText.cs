@@ -6,6 +6,8 @@ namespace Agwinterm.Win32;
 internal sealed record NativeKeyText(int Vk, int Chars, string Text, uint Unshifted, bool AltGr, string Unicode, uint Consumed)
 {
     internal int Key { get; init; } = Vk;
+    internal uint ScanCode { get; init; }
+    internal bool Extended { get; init; }
 
     // Called only for keys that survived clipboard and application shortcuts.
     // Kitty clients such as Codex match the primary key, ignoring the alternate

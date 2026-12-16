@@ -4,12 +4,13 @@ The [single-owner contract](../../docs/single-owner-contracts.md) explains which
 
 Windows sessions use Ghostty for terminal state. Installed configurations that previously selected Managed or Rust migrate to Ghostty. Hosted sessions keep their terminal in the application host and send viewport frames to the UI.
 
-Adapter ABI 11 carries underline style, resolved underline color and color source,
-plus overline, blink and invisible attributes. Hosted frame revision 4 and disk buffer fields preserve
-these decorations. Palette colors come from the captured render state, including
+Adapter ABI 12 adds scan code, control state and translated UTF-16 units to
+`agwvt_key`. It retains underline style, resolved underline color and color source,
+plus overline, blink and invisible attributes. Hosted frame revision 5 also carries the per-pane Shift mouse preference.
+Disk buffer fields preserve text decorations. Palette colors come from the captured render state, including
 held frames, rather than the live terminal. GUI and host require matching frame revisions.
 
-The Windows adapter pins libghostty-vt **1.0.0** (`vt-1.0.0`, commit `0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec`) with Zig 0.17.0. This is the first stable C ABI release; upstream promises compatibility across 1.x. Snapshot bytes are versioned separately and are not covered by that promise. Our history and Unicode search extensions still build against this release. See the [official documentation](https://lib.ghostty.org/vt/) and [upstream changes](https://github.com/ghostty-org/ghostty/compare/2c76f29972dad21d3f2cc0efde2517a6fa8fed56...vt-1.0.0).
+The Windows adapter pins libghostty-vt **1.1.0** (`vt-1.1.0`, commit `58deb5fb92503433c9da25047f9e7932b0ef1a2c`) with Zig 0.17.0. Upstream guarantees C ABI compatibility across 1.x. Snapshot bytes are versioned separately and are not covered by that promise. Our history and Unicode search extensions still build against this release. See the [official documentation](https://lib.ghostty.org/vt/) and [upstream changes](https://github.com/ghostty-org/ghostty/compare/vt-1.0.0...vt-1.1.0).
 
 The build applies the history import and Unicode search extensions to the pinned checkout and records their hashes. Zig builds the Windows GNU target. The shipped DLLs load with the Windows inbox CRT.
 
@@ -19,7 +20,7 @@ From the repository root:
 ./native/ghostty-vt/build.ps1
 dotnet run --project tests/Agwinterm.GhosttyHarness -c Release -- artifacts/ghostty-build/bin
 dotnet build src/Agwinterm.Win32/Agwinterm.Win32.csproj -c Release
-./tests/integration/hyperv-ui.ps1 -Suite Ghostty -Exe ./src/Agwinterm.Win32/bin/x64/Release/net10.0-windows/win-x64/Agwinterm.Win32.exe
+./tests/integration/hyperv-ui.ps1 -Suite Ghostty -Exe ./src/Agwinterm.Win32/bin/x64/Release/net11.0-windows/win-x64/Agwinterm.Win32.exe
 ```
 
 Use `-SkipDownload` once the pinned sources/toolchain are available. Local
@@ -67,8 +68,11 @@ The live screen, modes, parser continuation and tracked positions stay intact.
 History has a 64 MiB byte budget in addition to its configured line limit.
 
 Mouse and text paste use upstream encoders, including native mode selection,
-bracketed paste and control-character sanitization. Windows keyboard events use
-the upstream key encoder; DEC 9001 remains the Windows-specific path.
+bracketed paste and control-character sanitization. Ghostty encodes legacy, Kitty
+and Win32 keys using the initiating window's keyboard layout. See the
+[1.1.0 Win32 input comparison](../../docs/libghostty-vt-1.1-input.md) for mode
+precedence, layout handling and test coverage. The [integration audit](../../docs/libghostty-vt-1.1-audit.md)
+covers modifyOtherKeys, mouse motion filtering and line selection.
 The host theme answers CSI ? 996 n and scheme changes notify mode 2031 subscribers,
 including idle local and hosted sessions. Application OSC background overrides do
 not change the reported host scheme. Size queries use the pane and cell geometry;

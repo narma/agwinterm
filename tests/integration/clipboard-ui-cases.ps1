@@ -79,8 +79,8 @@ public static class RawPasteSink {
 "@
 [RawPasteSink]::Run($Log)
 '@ | Set-Content -LiteralPath $sinkScript
-function PasteWait([scriptblock]$condition) {
-    for($i=0;$i-lt 60;$i++){if(& $condition){return $true};Start-Sleep -Milliseconds 100}
+function PasteWait([scriptblock]$condition, [int]$attempts=60) {
+    for($i=0;$i-lt $attempts;$i++){if(& $condition){return $true};Start-Sleep -Milliseconds 100}
     return $false
 }
 function PasteBytes {
@@ -112,8 +112,9 @@ function InteractivePaste([bool]$shift=$false) {
 }
 $command='"'+(Join-Path $PSHOME 'pwsh.exe')+'" -NoProfile -NonInteractive -File "'+$sinkScript+'" -Log "'+$sinkLog+'"'
 $sink=[string](Rpc 'session.new' @{name='clipboard-sink';command=$command;'command-mode'='direct'})
-if(-not (PasteWait {([string](Rpc 'session.text' @{} $sink)).Contains('PASTE-SINK-READY')})) {
-    throw 'Raw paste sink did not start; no clipboard input sent'
+# A cold PowerShell process compiles the sink with Add-Type in the guest.
+if(-not (PasteWait {([string](Rpc 'session.text' @{} $sink)).Contains('PASTE-SINK-READY')} -attempts 200)) {
+    throw "Raw paste sink did not start. Fixture output was $(Rpc 'session.text' @{} $sink)"
 }
 $esc=[string][char]27
 $expected='16'
@@ -142,8 +143,8 @@ try {
     $expected+='16'
     Check 'image Ctrl+V also passes through without bracketed mode' (PasteWait {(PasteBytes)-ceq $expected}) (PasteBytes)
 
-    # ConPTY enables Win32 input mode, which takes precedence over Kitty encoding.
-    $null=Rpc 'session.write' @{text=($esc+'[?9001l'+$esc+'[>1u')} $sink
+    # Exercise Kitty while ConPTY still has Win32 input mode enabled.
+    $null=Rpc 'session.write' @{text=($esc+'[?9001h'+$esc+'[>1u')} $sink
     InteractivePaste
     $expected+='1B5B3131383B3575'
     Check 'Kitty mode encodes Ctrl+V once with its original modifier' (PasteWait {(PasteBytes)-ceq $expected}) (PasteBytes)
@@ -167,13 +168,21 @@ Add-Type -Path "$PSHOME/UIAutomationClient.dll"
 $uiaRoot=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
 $rowName='Sidebar copy probe'
 $copyRowCondition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$rowName)
-function ClickCopySlot([switch]$Agent) {
+function FindCopyRow([switch]$Agent) {
     $scope=[System.Windows.Automation.TreeScope]::Descendants
-    $row=if($Agent){
+    if($Agent){
         $uiaRoot.FindAll($scope,[System.Windows.Automation.Condition]::TrueCondition) |
             Where-Object { $_.Current.Name -like "Agent $rowName,*" } | Select-Object -First 1
     }else{$uiaRoot.FindFirst($scope,$copyRowCondition)}
-    if($null -eq $row){throw "Missing sidebar row (agent=$Agent)"}
+}
+
+function ClickCopySlot([switch]$Agent) {
+    # session.write can return before the next presentation exposes the row to UI Automation.
+    $row=FindCopyRow -Agent:$Agent
+    if($null -eq $row){
+        if(-not (PasteWait {$null -ne (FindCopyRow -Agent:$Agent)})){throw "Missing sidebar row (agent=$Agent)"}
+        $row=FindCopyRow -Agent:$Agent
+    }
     $bounds=$row.Current.BoundingRectangle
     $scale=[PasteClipboardFixture]::GetDpiForWindow($hwnd)/96.0
     $pt=[PasteClipboardFixture+POINT]::new()

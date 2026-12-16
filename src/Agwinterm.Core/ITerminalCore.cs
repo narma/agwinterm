@@ -18,6 +18,7 @@ public interface ITerminalCore
 
     // ---- modes ----
     bool MouseReporting { get; }
+    bool? MouseShiftCapture { get; }
     bool MouseReportsMotion { get; }
     bool MouseSgr { get; }
     bool MouseSgrPixels { get; }

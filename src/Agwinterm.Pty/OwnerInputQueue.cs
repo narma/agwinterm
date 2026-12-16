@@ -166,10 +166,9 @@ internal sealed class OwnerInputQueue : IDisposable
     }
     internal static byte[] Encode(GhosttyTerminalCore core, TerminalInput input) => input switch
     {
-        // VK=0 is committed WM_CHAR/IME text, not a physical Windows key
-        // record. Preserve the local Ghostty character path in Win32 mode too.
-        TerminalInput.Key key when key.VirtualKey != 0 && core.Win32InputMode => EncodeWindowsKey(key),
-        TerminalInput.Key key => core.EncodeKey(key.VirtualKey,key.Action,key.Modifiers,key.TextValue,key.Unshifted,key.ConsumedModifiers),
+        TerminalInput.Key key => core.EncodeKey(key.VirtualKey, key.Action, key.Modifiers, key.TextValue,
+            key.Unshifted, key.ConsumedModifiers, key.ScanCode, key.WindowsControlState,
+            key.WindowsText.Length == 0 ? [(char)key.WindowsUnicode] : key.WindowsText.AsSpan()),
         TerminalInput.Text text => Encoding.UTF8.GetBytes(text.Value),
         TerminalInput.Paste paste => core.EncodePaste(paste.Value),
         TerminalInput.Mouse mouse => core.EncodeMouse(mouse.Action,mouse.Button,mouse.Modifiers,
@@ -179,14 +178,5 @@ internal sealed class OwnerInputQueue : IDisposable
         TerminalInput.Raw raw => raw.Bytes.ToArray(),
         _ => throw new ArgumentException("Unknown terminal input.",nameof(input))
     };
-    private static byte[] EncodeWindowsKey(TerminalInput.Key key)
-    {
-        var result=new StringBuilder();
-        if (key.WindowsText.Length == 0) Append(key.WindowsUnicode);
-        else foreach(char unit in key.WindowsText) Append(unit);
-        return Encoding.UTF8.GetBytes(result.ToString());
-        void Append(int unit) => result.Append(Win32InputMode.EncodeKey(key.VirtualKey, key.ScanCode, unit,
-            key.Action != 0, key.WindowsControlState));
-    }
     public void Dispose() { lock (_gate) { _closed = true; FinishStartup(false); _queue.Writer.TryComplete(); } }
 }

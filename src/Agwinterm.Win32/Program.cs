@@ -218,7 +218,8 @@ internal partial class Program : ISessionHost, IWindowHost
     private float _hotAlpha;   // 0..1 hover-fill alpha (eased by the fade timer)
     private string? _pressBtn; // chrome button id pressed (fires on release over the same button)
     private bool _mouseTracking; // TrackMouseEvent armed (for WM_MOUSELEAVE)
-    private bool _rbtnForwarded; // right-button press was forwarded to the app (mouse reporting), so forward the release too
+    // Button ownership lasts through release even when Shift or XTSHIFTESCAPE changes mid-drag.
+    private readonly Pane?[] _mousePressTargets = new Pane?[3];
     private const int HoverTimer = 8;   // WM_TIMER id for the hover fade
     private bool _chromeDark = true; // active theme is dark (set by RecomputeChrome)
     private string? _toastText;
@@ -817,7 +818,7 @@ internal partial class Program : ISessionHost, IWindowHost
             if (_registry.Values.Distinct().Any(window => window._webPages.Count != 0 && window.WebNavigationKey(msg))) continue;
             _registry.TryGetValue(msg.hwnd, out var inputWindow);
             if (inputWindow is not null && msg.message is WM_KEYDOWN or WM_SYSKEYDOWN
-                && inputWindow.ActiveSurface() is { } inputSurface && HasOwnerInput(inputSurface.S))
+                && inputWindow.ActiveSurface() is not null)
                 inputWindow._ghosttyKeyText = ReadNativeKeyText((int)msg.wParam, msg.lParam);
             try
             {

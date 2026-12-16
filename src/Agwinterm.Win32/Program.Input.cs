@@ -498,10 +498,6 @@ internal partial class Program
             PostMessageW(_hwnd, WM_APP_REDRAW, IntPtr.Zero, IntPtr.Zero);
     }
 
-    /// <summary>Report a mouse event given raw client pixels packed in lParam (button code already encoded).</summary>
-    private void SendMousePx(int btn, IntPtr lParam, bool press)
-        => SendMouse(btn, DipX(lParam), DipY(lParam), LoWord(lParam), HiWord(lParam), press);
-
     /// <summary>Origin + metrics of the active terminal surface in DIPs, for mouse-to-cell mapping.</summary>
     private (float ox, float oy, float cw, float ch) ActivePaneView()
     {
@@ -572,11 +568,40 @@ internal partial class Program
         RequestRedraw();
     }
 
-    /// <summary>Encode a cell or SGR-Pixels mouse event and send it to the child.</summary>
-    private void SendMouse(int btn, int dipX, int dipY, int deviceX, int deviceY, bool press)
+    // Before XTSHIFTESCAPE, Shift selects locally with the left button.
+    // Other buttons, wheel and hover retain their normal reporting behavior.
+    private static bool ReportMouse(ITerminalCore em, bool left = false)
+        => em.MouseReporting && (!KeyDown(VK_SHIFT) ||
+            ((em.MouseShiftCapture ?? !left) && !(left && KeyDown(VK_MENU))));
+
+    private bool ForwardMousePress(Pane pane, int button, IntPtr point)
     {
-        if (ActiveSurface() is { } pane)
-            SendMouseTo(pane, ActivePaneView(), btn, dipX, dipY, deviceX, deviceY, press);
+        if (pane.ReadOnly || pane.S.InputClosed || !ReportMouse(pane.S.Emulator, left: button == 0)) return false;
+        if (button == 0 && pane.HasSel)
+        {
+            pane.ClearSel();
+            RequestRedraw();
+        }
+        _mousePressTargets[button] = pane;
+        SetCapture(_hwnd);
+        SendMousePx(pane, button, point, true);
+        return true;
+    }
+
+    private void ForwardMouseRelease(int button, IntPtr point)
+    {
+        if (_mousePressTargets[button] is not { } pane) return;
+        _mousePressTargets[button] = null;
+        SendMousePx(pane, button, point, false);
+        if (!_selecting && Array.TrueForAll(_mousePressTargets, p => p is null))
+            ReleaseCapture();
+    }
+
+    private void SendMousePx(Pane pane, int button, IntPtr point, bool press)
+    {
+        if (PaneBox(pane) is { } box)
+            SendMouseTo(pane, (box.ox,box.oy,box.cw,box.ch), button, DipX(point), DipY(point),
+                LoWord(point), HiWord(point), press);
     }
 
     private void SendMouseTo(Pane pane, (float ox, float oy, float cw, float ch) view,
@@ -1911,162 +1936,7 @@ internal partial class Program
             && _active?.ActivePane is { Overlay.Term: null, S: { Status: AgentStatus.Active } asf })
         { asf.SetStatus(AgentStatus.Idle); RequestRedraw(); }
 
-        if (TryGhosttyKeyDown(vk, ctrl, alt, shift)) return true;
-
-        // win32-input-mode (ConPTY DECSET ?9001): encode every key as a full Win32 KEY_EVENT so
-        // ConPTY can reconstruct it. Key-DOWN only for now (the common case apps read); WM_CHAR for
-        // this pane is swallowed since the character rides in the sequence's Uc field.
-        if (ActiveSurface()?.S.Emulator.Win32InputMode == true)
-        {
-            string sequence;
-            if (_ghosttyKeyText is { } captured && captured.Vk == vk)
-            {
-                // Mixed-core broadcast uses this transitional path. Its key-down
-                // already contains text, just like the native-only path above.
-                _ghosttyKeyText = null;
-                if (captured.Chars < 0) return true;
-                sequence = Win32KeyTextSequence(vk, true, ctrl, shift, alt, captured.Unicode);
-                _ghosttyCharsToSkip += Math.Max(0, captured.Chars);
-            }
-            else sequence = Win32KeySeq(vk, true, ctrl, shift, alt);
-            Send(sequence, editing: !Keymap.IsModifierKey(vk));
-            _win32KeysDown.Add(vk);
-            return true;
-        }
-
-        // Kitty keyboard protocol: when an app has enabled it, encode keys in CSI-u form.
-        if ((ActiveSurface()?.S.Emulator.KeyboardFlags ?? 0) != 0 && KittyKeyEncode(vk, ctrl, alt, shift) is { } ku)
-        { Send(ku); _kittyAteChar = true; return true; }
-
-        if (ctrl && !alt)
-        {
-            if (vk >= VK_A && vk <= VK_Z) { Send(((char)(vk - VK_A + 1)).ToString()); return true; }
-            if (vk == VK_SPACE) { Send("\0"); return true; }
-        }
-
-        int mod = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0);
-        string m = mod > 1 ? $"1;{mod}" : "";
-
-        string? seq = vk switch
-        {
-            VK_RETURN => "\r",
-            VK_BACK => "\x7f",
-            VK_TAB => shift ? "\x1b[Z" : "\t",
-            VK_ESCAPE => "\x1b",
-            VK_UP => $"\x1b[{m}A",
-            VK_DOWN => $"\x1b[{m}B",
-            VK_RIGHT => $"\x1b[{m}C",
-            VK_LEFT => $"\x1b[{m}D",
-            VK_HOME => $"\x1b[{m}H",
-            VK_END => $"\x1b[{m}F",
-            VK_PRIOR => mod > 1 ? $"\x1b[5;{mod}~" : "\x1b[5~",
-            VK_NEXT => mod > 1 ? $"\x1b[6;{mod}~" : "\x1b[6~",
-            VK_INSERT => "\x1b[2~",
-            VK_DELETE => "\x1b[3~",
-            0x70 => "\x1bOP",
-            0x71 => "\x1bOQ",
-            0x72 => "\x1bOR",
-            0x73 => "\x1bOS", // F1-F4
-            0x74 => "\x1b[15~",
-            0x75 => "\x1b[17~",
-            0x76 => "\x1b[18~",
-            0x77 => "\x1b[19~", // F5-F8
-            0x78 => "\x1b[20~",
-            0x79 => "\x1b[21~",
-            0x7A => "\x1b[23~",
-            0x7B => "\x1b[24~", // F9-F12
-            _ => null,
-        };
-        if (seq is not null) { Send(seq); return true; }
-        return false;
-    }
-
-    /// <summary>Encode a key-down in ConPTY win32-input-mode (DECSET ?9001):
-    /// <c>CSI Vk;Sc;Uc;Kd;Cs;Rc _</c> — Vk virtual-key, Sc scan code, Uc translated char (0 for
-    /// non-text keys; it also carries Ctrl/Shift semantics, e.g. Ctrl+A -> 0x01), Kd=1 (down),
-    /// Cs control-key-state bitmask, Rc=1. ConPTY decodes it back into a KEY_EVENT_RECORD.</summary>
-    private static string Win32KeySeq(int vk, bool down, bool ctrl, bool shift, bool alt, int? translatedUnicode = null)
-    {
-        uint sc = MapVirtualKeyW((uint)vk, 0);           // MAPVK_VK_TO_VSC
-        int uc;
-        if (translatedUnicode is { } captured) uc = captured;
-        else
-        {
-            var ks = new byte[256];
-            GetKeyboardState(ks);
-            var buf = new char[8];
-            // Do not mutate the kernel keyboard state.
-            int n = ToUnicodeEx((uint)vk, sc, ks, buf, buf.Length, 0x4, GetKeyboardLayout(0));
-            uc = n >= 1 ? buf[0] : 0;
-        }
-        uint cs = (shift ? 0x10u : 0) | (ctrl ? 0x8u : 0) | (alt ? 0x2u : 0); // SHIFT|LEFT_CTRL|LEFT_ALT
-        return Win32InputMode.EncodeKey((uint)vk, sc, uc, down, cs);
-    }
-
-    // vks whose win32-input-mode key-DOWN was sent to the terminal — so we emit the matching key-UP
-    // only for those (keys consumed by agwinterm shortcuts never sent a down, so they send no up).
-    private readonly HashSet<int> _win32KeysDown = new();
-
-    /// <summary>Emit the win32-input-mode key-UP for a key whose key-down we sent. Called from
-    /// WM_KEYUP / WM_SYSKEYUP. Always forgets the key; only writes when the mode is still active.</summary>
-    private void Win32KeyUp(int vk)
-    {
-        if (!_win32KeysDown.Remove(vk)) return;
-        if (ActiveSurface()?.S.Emulator.Win32InputMode == true)
-            Send(Win32KeySeq(vk, false, KeyDown(VK_CONTROL), KeyDown(VK_SHIFT), KeyDown(VK_MENU)), editing: false);
-    }
-
-    // Kitty keyboard: OnKeyDown encoded this key, so its following WM_CHAR must be dropped (else
-    // e.g. Ctrl+A would send both the CSI-u sequence and a literal 0x01).
-    private bool _kittyAteChar;
-
-    /// <summary>Encode a key press in the Kitty keyboard protocol's CSI-u form, or null to fall back
-    /// to legacy/WM_CHAR. Conservative: functional keys + Enter/Tab/Backspace/Esc + Ctrl/Alt-modified
-    /// text keys are escape-encoded; plain typing (no Ctrl/Alt) still flows through WM_CHAR.</summary>
-    private static string? KittyKeyEncode(int vk, bool ctrl, bool alt, bool shift)
-    {
-        int mods = (shift ? 1 : 0) | (alt ? 2 : 0) | (ctrl ? 4 : 0);
-        string m = mods > 0 ? $";{mods + 1}" : "";
-        // Arrows / Home / End — letter-final CSI (legacy form, with modifier when present).
-        string? fin = vk switch { VK_UP => "A", VK_DOWN => "B", VK_RIGHT => "C", VK_LEFT => "D", VK_HOME => "H", VK_END => "F", _ => null };
-        if (fin is not null) return mods > 0 ? $"\x1b[1{m}{fin}" : $"\x1b[{fin}";
-        // PgUp/Dn, Insert, Delete, F5-F12 — number-final CSI ~.
-        int num = vk switch
-        {
-            VK_PRIOR => 5,
-            VK_NEXT => 6,
-            VK_INSERT => 2,
-            VK_DELETE => 3,
-            0x74 => 15,
-            0x75 => 17,
-            0x76 => 18,
-            0x77 => 19,
-            0x78 => 20,
-            0x79 => 21,
-            0x7A => 23,
-            0x7B => 24,
-            _ => -1
-        };
-        if (num >= 0) return $"\x1b[{num}{m}~";
-        // F1-F4.
-        string? pf = vk switch { 0x70 => "P", 0x71 => "Q", 0x72 => "R", 0x73 => "S", _ => null };
-        if (pf is not null) return mods > 0 ? $"\x1b[1{m}{pf}" : $"\x1bO{pf}";
-        // Text/special keys → CSI codepoint u (Kitty uses the unshifted/base codepoint).
-        int cp = vk switch
-        {
-            VK_RETURN => 13,
-            VK_TAB => 9,
-            VK_BACK => 127,
-            VK_ESCAPE => 27,
-            VK_SPACE => 32,
-            >= VK_A and <= VK_Z => 97 + (vk - VK_A),   // lowercase base letter
-            >= 0x30 and <= 0x39 => vk,                  // digits
-            _ => -1,
-        };
-        if (cp < 0) return null;   // unmapped (e.g. OEM punctuation) → legacy / WM_CHAR
-        bool special = vk is VK_RETURN or VK_TAB or VK_BACK or VK_ESCAPE;
-        if (!special && !ctrl && !alt) return null;   // plain typing → WM_CHAR unchanged
-        return mods > 0 ? $"\x1b[{cp};{mods + 1}u" : $"\x1b[{cp}u";
+        return TryGhosttyKeyDown(vk, ctrl, alt, shift);
     }
 
     private static Color4 C4(Color c) => new(c.R / 255f, c.G / 255f, c.B / 255f, 1f);

@@ -8,6 +8,13 @@ using System;
 using System.Runtime.InteropServices;
 public static class GhosttyInputFixture {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X,Y; }
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h,ref Point point);
+    public static IntPtr ScreenPoint(IntPtr h,int x,int y) {
+        var p=new Point { X=x, Y=y };
+        if(!ClientToScreen(h,ref p)) throw new InvalidOperationException("ClientToScreen failed");
+        return (IntPtr)((p.Y<<16)|(p.X&65535));
+    }
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr parent,IntPtr after,string name,string text);
     public static IntPtr FindRename(IntPtr parent) => FindWindowExW(parent,IntPtr.Zero,"EDIT",null);
@@ -101,6 +108,50 @@ try {
     if([GhosttyInputFixture]::GetForegroundWindow()-ne $hwnd){throw 'Input fixture does not own foreground'}
     InputLayout '00000409'
     InputCheck 'F2 reaches the terminal application' ($esc+'OQ') { [GhosttyInputFixture]::Tap(0x71) }
+    $null=Rpc 'session.write' @{text=($esc+'[H'+$esc+'[?1002h'+$esc+'[?1006h')} $inputSession
+    try {
+        Start-Sleep -Milliseconds 350
+        $geometry=Rpc 'session.metrics' @{} $inputSession
+        $origin=[HudOwnedJob]::CaretRect($hwnd)
+        $dpiScale=[GhosttySelectionWindow]::GetDpiForWindow($hwnd)/96.0
+        $mouseX=[int]($origin.left+2.5*$geometry.widthPx/$geometry.cols/$dpiScale)
+        $mouseY=[int]($origin.top+2.5*$geometry.heightPx/$geometry.rows/$dpiScale)
+        $point=($mouseY -shl 16) -bor $mouseX
+        InputCheck 'SGR drag within one cell sends only press and release' ($esc+'[<0;3;3M'+$esc+'[<0;3;3m') {
+            [void][HudOwnedJob]::SendMessageW($hwnd,0x201,[IntPtr]1,[IntPtr]$point)
+            [void][HudOwnedJob]::SendMessageW($hwnd,0x200,[IntPtr]1,[IntPtr]($point+1))
+            [void][HudOwnedJob]::SendMessageW($hwnd,0x202,[IntPtr]::Zero,[IntPtr]($point+1))
+        }
+
+        $screenPoint=[GhosttyInputFixture]::ScreenPoint($hwnd,$mouseX,$mouseY)
+        $shiftClick = {
+            [void][HudOwnedJob]::SendMessageW($hwnd,0x201,[IntPtr]5,[IntPtr]$point)
+            [void][HudOwnedJob]::SendMessageW($hwnd,0x202,[IntPtr]4,[IntPtr]$point)
+        }
+        $shiftWheel = {
+            [void][HudOwnedJob]::SendMessageW($hwnd,0x20A,[IntPtr]((120 -shl 16) -bor 4),$screenPoint)
+        }
+        [GhosttyInputFixture]::Key(0xA0,$false)
+        try {
+            Start-Sleep -Milliseconds 100
+            InputCheck 'Shift click defaults to local selection' '' $shiftClick
+            $null=Rpc 'session.write' @{text=($esc+'[>1s')} $inputSession
+            Start-Sleep -Milliseconds 350
+            InputCheck 'XTSHIFTESCAPE forwards a Shift click' ($esc+'[<4;3;3M'+$esc+'[<4;3;3m') $shiftClick
+            InputCheck 'Captured Shift wheel retains its modifier' ($esc+'[<68;3;3M') $shiftWheel
+            InputCheck 'Shift drag stays with the application if the mode changes before release' ($esc+'[<4;3;3M'+$esc+'[<36;4;3M'+$esc+'[<4;4;3m') {
+                $next=$point+[int]($geometry.widthPx/$geometry.cols/$dpiScale)
+                [void][HudOwnedJob]::SendMessageW($hwnd,0x201,[IntPtr]5,[IntPtr]$point)
+                $null=Rpc 'session.write' @{text=($esc+'[>0s')} $inputSession
+                Start-Sleep -Milliseconds 350
+                [void][HudOwnedJob]::SendMessageW($hwnd,0x200,[IntPtr]5,[IntPtr]$next)
+                [void][HudOwnedJob]::SendMessageW($hwnd,0x202,[IntPtr]4,[IntPtr]$next)
+            }
+            InputCheck 'Explicit Shift bypass suppresses click and wheel' '' { & $shiftClick; & $shiftWheel }
+        } finally { [GhosttyInputFixture]::Key(0xA0,$true) }
+    } finally {
+        $null=Rpc 'session.write' @{text=($esc+'[?1002l'+$esc+'[?1006l')} $inputSession
+    }
     [GhosttyInputFixture]::Tap(0x75)
     [GhosttyInputFixture]::Tap(0x71)
     Start-Sleep -Milliseconds 150
@@ -173,6 +224,23 @@ try {
         [void][GhosttyInputFixture]::SendMessageW($hwnd,0x102,[IntPtr][int][char]'漢',[IntPtr]1)
     }
     InputCheck 'Ghostty Win32-input key is not duplicated by WM_CHAR' 'a' { [GhosttyInputFixture]::Tap(0x41) }
+    $ctrlEnter = {
+        try { [GhosttyInputFixture]::Key(0xA2,$false); [GhosttyInputFixture]::Tap(0x0D) }
+        finally { [GhosttyInputFixture]::Key(0xA2,$true) }
+    }
+    $null=Rpc 'session.write' @{text=($esc+'[>4;2m')} $inputSession
+    try {
+        InputCheck 'modifyOtherKeys level 2 takes precedence over ConPTY mode 9001' ($esc+'[27;5;13~') $ctrlEnter
+    } finally {
+        $null=Rpc 'session.write' @{text=($esc+'[>4;0m')} $inputSession
+    }
+    InputCheck 'Disabling modifyOtherKeys restores Win32 Ctrl+Enter' "`n" $ctrlEnter
+    InputLayout '00000419'
+    InputCheck 'Win32 records preserve the Russian layout' 'ф' { [GhosttyInputFixture]::Tap(0x41) }
+    InputLayout '00000407'
+    InputCheck 'Win32 records preserve AltGr text exactly once' '@' {
+        try{[GhosttyInputFixture]::Key(0xA5,$false);[GhosttyInputFixture]::Tap(0x51)}finally{[GhosttyInputFixture]::Key(0xA5,$true)}
+    }
     InputLayout '00020409'
     InputCheck 'Ghostty Win32-input dead-key composition arrives once' 'é' {
         [GhosttyInputFixture]::Tap(0xDE);[GhosttyInputFixture]::Tap(0x45)
