@@ -123,6 +123,14 @@ try {
             [void][HudOwnedJob]::SendMessageW($hwnd,0x202,[IntPtr]::Zero,[IntPtr]($point+1))
         }
 
+        InputCheck 'Capture loss releases the drag once at the last reported cell' ($esc+'[<0;3;3M'+$esc+'[<32;4;3M'+$esc+'[<0;4;3m') {
+            $next=$point+[int]($geometry.widthPx/$geometry.cols/$dpiScale)
+            [void][HudOwnedJob]::SendMessageW($hwnd,0x201,[IntPtr]1,[IntPtr]$point)
+            [void][HudOwnedJob]::SendMessageW($hwnd,0x200,[IntPtr]1,[IntPtr]$next)
+            # WM_CANCELMODE makes DefWindowProc release capture. A late button-up must be ignored.
+            [void][HudOwnedJob]::SendMessageW($hwnd,0x1F,[IntPtr]::Zero,[IntPtr]::Zero)
+            [void][HudOwnedJob]::SendMessageW($hwnd,0x202,[IntPtr]::Zero,[IntPtr]$point)
+        }
         $screenPoint=[GhosttyInputFixture]::ScreenPoint($hwnd,$mouseX,$mouseY)
         $shiftClick = {
             [void][HudOwnedJob]::SendMessageW($hwnd,0x201,[IntPtr]5,[IntPtr]$point)

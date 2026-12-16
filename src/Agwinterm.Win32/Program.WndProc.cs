@@ -433,7 +433,8 @@ internal partial class Program
                 break;
 
             case WM_CAPTURECHANGED:
-                Array.Clear(_mousePressTargets);
+                for (int i = 0; i < _mousePressTargets.Length; i++)
+                    ForwardMouseRelease(i, null);
                 _copyPressed = null;
                 if (_sidebarResizing) FinishSidebarResize();
                 if (_selecting)
@@ -699,7 +700,7 @@ internal partial class Program
             case WM_RBUTTONUP:
                 // Only send the release if we forwarded the press — a paste must not leak an
                 // orphan button-2 release into the app.
-                if (_mousePressTargets[2] is not null || InContent(lParam))
+                if (_mousePressTargets[2].Pane is not null || InContent(lParam))
                 {
                     ForwardMouseRelease(2, lParam);
                     return IntPtr.Zero;
@@ -768,8 +769,11 @@ internal partial class Program
                         ((long)wParam & 0x10) != 0 ? 1 : ((long)wParam & 2) != 0 ? 2 : 3;
                     if (button < 3)
                     {
-                        if (_mousePressTargets[button] is { S.Emulator.MouseReportsMotion: true } drag)
+                        if (_mousePressTargets[button].Pane is { S.Emulator.MouseReportsMotion: true } drag)
+                        {
+                            _mousePressTargets[button].Point = lParam;
                             SendMousePx(drag, 32 + button, lParam, true);
+                        }
                     }
                     else if (PaneAt(DipX(lParam), DipY(lParam)) is { } hover &&
                         hover.pane.S.Emulator.MouseMotion && ReportMouse(hover.pane.S.Emulator))

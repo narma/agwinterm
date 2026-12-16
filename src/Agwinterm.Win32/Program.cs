@@ -219,7 +219,7 @@ internal partial class Program : ISessionHost, IWindowHost
     private string? _pressBtn; // chrome button id pressed (fires on release over the same button)
     private bool _mouseTracking; // TrackMouseEvent armed (for WM_MOUSELEAVE)
     // Button ownership lasts through release even when Shift or XTSHIFTESCAPE changes mid-drag.
-    private readonly Pane?[] _mousePressTargets = new Pane?[3];
+    private readonly (Pane? Pane, IntPtr Point)[] _mousePressTargets = new (Pane?, IntPtr)[3];
     private const int HoverTimer = 8;   // WM_TIMER id for the hover fade
     private bool _chromeDark = true; // active theme is dark (set by RecomputeChrome)
     private string? _toastText;

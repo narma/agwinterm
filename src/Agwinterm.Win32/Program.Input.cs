@@ -582,18 +582,21 @@ internal partial class Program
             pane.ClearSel();
             RequestRedraw();
         }
-        _mousePressTargets[button] = pane;
+        _mousePressTargets[button] = (pane, point);
         SetCapture(_hwnd);
         SendMousePx(pane, button, point, true);
         return true;
     }
 
-    private void ForwardMouseRelease(int button, IntPtr point)
+    private void ForwardMouseRelease(int button, IntPtr? point)
     {
-        if (_mousePressTargets[button] is not { } pane) return;
-        _mousePressTargets[button] = null;
-        SendMousePx(pane, button, point, false);
-        if (!_selecting && Array.TrueForAll(_mousePressTargets, p => p is null))
+        var (pane, lastPoint) = _mousePressTargets[button];
+        if (pane is null) return;
+        _mousePressTargets[button] = default;
+        // WM_CAPTURECHANGED carries the new window handle. Use the last
+        // reported position and leave the new owner's capture alone.
+        SendMousePx(pane, button, point ?? lastPoint, false);
+        if (point.HasValue && !_selecting && Array.TrueForAll(_mousePressTargets, target => target.Pane is null))
             ReleaseCapture();
     }
 
