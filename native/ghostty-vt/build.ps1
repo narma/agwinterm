@@ -1,4 +1,4 @@
-param([switch]$SkipDownload, [string]$SourceDirectory, [switch]$PrepareOnly, [switch]$TestSearch, [switch]$BuildSearchTests)
+param([switch]$SkipDownload, [string]$SourceDirectory, [switch]$PrepareOnly, [switch]$TestSearch, [switch]$BuildSearchTests, [switch]$SearchTestsOnly)
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $pin = Get-Content (Join-Path $PSScriptRoot 'pin.json') -Raw | ConvertFrom-Json
@@ -12,9 +12,15 @@ function CheckExit([string]$operation) { if ($LASTEXITCODE -ne 0) { throw "$oper
 New-Item -ItemType Directory -Force $toolchains | Out-Null
 if (-not (Test-Path -LiteralPath $zig)) {
     if ($SkipDownload) { throw 'Pinned Zig toolchain is missing' }
-    if (-not (Test-Path -LiteralPath $archive)) { Invoke-WebRequest $pin.zigWindowsUrl -OutFile $archive }
+    if (-not (Test-Path -LiteralPath $archive)) {
+        $downloadTimer = [Diagnostics.Stopwatch]::StartNew()
+        Invoke-WebRequest $pin.zigWindowsUrl -OutFile $archive -ProgressAction SilentlyContinue
+        Write-Output ("Zig download: {0:N2}s" -f $downloadTimer.Elapsed.TotalSeconds)
+    }
     if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $pin.zigWindowsSha256) { throw 'Zig archive SHA-256 mismatch' }
-    Expand-Archive -LiteralPath $archive -DestinationPath $toolchains -Force
+    $extractTimer = [Diagnostics.Stopwatch]::StartNew()
+    [IO.Compression.ZipFile]::ExtractToDirectory($archive, $toolchains, $true)
+    Write-Output ("Zig extraction: {0:N2}s" -f $extractTimer.Elapsed.TotalSeconds)
 }
 if ((& $zig version) -ne $pin.zigVersion) { throw 'Incorrect Zig version' }
 $freshClone = -not (Test-Path -LiteralPath (Join-Path $source '.git'))
@@ -58,10 +64,12 @@ try {
     [IO.File]::AppendAllText($libraryPath, "`ncomptime { if (@import(`"terminal_options`").c_abi) @export(&@import(`"terminal/c/agwinterm_search.zig`").tick, .{ .name = `"agwinterm_ghostty_search_tick`" }); }`n")
     [IO.File]::AppendAllText($libraryPath, "`ncomptime { if (@import(`"terminal_options`").c_abi) @export(&@import(`"terminal/c/agwinterm_search.zig`").matches, .{ .name = `"agwinterm_ghostty_search_matches`" }); }`n")
     $phaseTimer = [Diagnostics.Stopwatch]::StartNew()
-    & $zig build -Demit-lib-vt=true -Doptimize=ReleaseFast "-Dtarget=$($pin.target)" --prefix $output -j4 --summary all
-    CheckExit 'Ghostty build'
-    Write-Output ("Ghostty ReleaseFast build: {0:N2}s" -f $phaseTimer.Elapsed.TotalSeconds)
-    if ($TestSearch -or $BuildSearchTests) {
+    if (-not $SearchTestsOnly) {
+        & $zig build -Demit-lib-vt=true -Doptimize=ReleaseFast "-Dtarget=$($pin.target)" --prefix $output -j4 --summary all
+        CheckExit 'Ghostty build'
+        Write-Output ("Ghostty ReleaseFast build: {0:N2}s" -f $phaseTimer.Elapsed.TotalSeconds)
+    }
+    if ($TestSearch -or $BuildSearchTests -or $SearchTestsOnly) {
         $phaseTimer.Restart()
         $searchOutput = Join-Path $output 'search-tests'
         # Upstream's C API test binary includes all Zig module tests too. Build it
@@ -85,6 +93,7 @@ try {
     if ($patchApplied) { & git apply --reverse $searchPatch; CheckExit 'Restore upstream search sources' }
     Pop-Location
 }
+if ($SearchTestsOnly) { return }
 $bin = Join-Path $output 'bin'
 # The shim uses Zig's bundled MinGW headers and Windows' inbox CRT, avoiding
 # a Visual Studio/VC redistributable installation. Both DLLs expose the x64 C ABI.

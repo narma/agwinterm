@@ -103,21 +103,22 @@ Installer and portable outputs include `ghostty-NOTICES.txt`. The portable
 toolset also embeds the DLL pair, provenance and bundled ConPTY; its content-
 addressed extraction is shared by the GUI and the .NET session host.
 
-CI caches the pinned Zig toolchain, Ghostty's local compiler cache and downloaded
-packages, and an explicit global Zig cache under artifacts/ghostty-zig-global.
-The compiler cache key includes the runner platform, pin, and native build inputs;
-changes within the same pin can reuse dependency outputs through a restore prefix.
-Source preparation runs before compiler-cache restoration so a restored cache
-directory does not prevent a fresh git clone. Compiler caches are best-effort:
-Windows runner changes can still make Zig recompile restored outputs.
+CI builds the runtime once. The C# contract harness, Windows tests and packaging
+jobs all consume the verified `ghostty-windows-runtime` artifact. In parallel,
+`build.ps1 -SearchTestsOnly` builds the patched Debug search tests without
+building either release DLL. Both test suites run even on a cache hit.
 
-An exact-input native bundle cache therefore also stores the DLLs, provenance,
-licenses, and Debug search test executable. Its key includes platform, pin, native
-sources/headers, extensions/patches, build scripts and workflow configuration,
-with no fallback prefix. An exact hit skips only native compilation. Debug search
-tests and the current C# native contract harness always execute; test success is
-never cached. On a miss, CI uses -BuildSearchTests to produce the executable and
-then runs it in the same unconditional test step as a cache hit.
+The runtime and search jobs cache their outputs separately by platform and the
+contents of `native/ghostty-vt`. After a cache miss, CI can recover the artifact
+from the latest successful CI push to the default branch if the Git tree for
+this directory matches. Pull request artifacts are never used for recovery.
+`stage.ps1` still checks the runtime fingerprint and every payload hash. Release
+workflows use the normal package cache and skip cross-run downloads.
+
+If recovery fails, both jobs can reuse the pinned Zig toolchain. Each restores
+its compiler cache and downloaded packages after cloning Ghostty, with a restore
+prefix limited to the same target, platform and pin. The global Zig cache lives
+under `artifacts/ghostty-zig-global`.
 
 With -TestSearch, both builds use library-only mode. The Debug C API test binary
 includes the Zig module tests (as documented in upstream build.zig), so it is

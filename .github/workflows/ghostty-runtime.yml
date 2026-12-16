@@ -2,20 +2,26 @@ name: Ghostty runtime package
 
 on:
   workflow_call:
+    inputs:
+      restore-from-ci:
+        type: boolean
+        default: false
 
-permissions:
-  contents: read
+# Inherit the caller's read permissions. Only CI enables cross-run recovery.
 
 jobs:
   package:
     runs-on: windows-latest
+    env:
+      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/artifacts/ghostty-zig-global
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Cache Ghostty release package
-        uses: actions/cache@v6.1.0
+        uses: ./.github/actions/ghostty-build
         with:
+          target: release-v1
+          artifact: ${{ inputs.restore-from-ci && 'ghostty-windows-runtime' || '' }}
           path: artifacts/ghostty-release-native
-          key: ghostty-release-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/ghostty-vt/**') }}
       # stage.ps1 verifies source and payload hashes even on a cache hit.
       - name: Prepare verified Ghostty runtime
         shell: pwsh

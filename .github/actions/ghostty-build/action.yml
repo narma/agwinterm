@@ -1,0 +1,62 @@
+name: Prepare Ghostty build
+description: Restore exact native outputs or prepare the pinned compiler and source
+inputs:
+  path:
+    description: Directory containing the native output
+    required: true
+  artifact:
+    description: Optional second source from the last successful default-branch CI push
+    required: false
+    default: ''
+  target:
+    description: Versioned cache namespace for the runtime or search tests
+    required: true
+outputs:
+  restored:
+    description: Whether compilation can be skipped
+    value: ${{ steps.cache.outputs.cache-hit == 'true' || steps.previous.outputs.restored == 'true' }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v6.1.0
+      id: cache
+      with:
+        path: ${{ inputs.path }}
+        key: ghostty-${{ inputs.target }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/ghostty-vt/**') }}
+
+    # Actions caches expire after inactivity. Never take executable artifacts from PR runs.
+    - name: Recover matching outputs from default-branch CI
+      id: previous
+      if: steps.cache.outputs.cache-hit != 'true' && inputs.artifact != ''
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ github.token }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        ARTIFACT: ${{ inputs.artifact }}
+        DESTINATION: ${{ inputs.path }}
+      run: ./tools/restore-ghostty-artifact.ps1
+
+    - name: Cache pinned Zig toolchain
+      if: steps.cache.outputs.cache-hit != 'true' && steps.previous.outputs.restored != 'true'
+      uses: actions/cache@v6.1.0
+      with:
+        path: artifacts/toolchains
+        key: ghostty-zig-windows-${{ hashFiles('native/ghostty-vt/pin.json') }}
+
+    # git clone needs an empty destination before restoring .zig-cache and zig-pkg.
+    - name: Prepare pinned Ghostty source
+      if: steps.cache.outputs.cache-hit != 'true' && steps.previous.outputs.restored != 'true'
+      shell: pwsh
+      run: ./native/ghostty-vt/build.ps1 -PrepareOnly
+
+    - name: Cache Ghostty packages and compiler outputs
+      if: steps.cache.outputs.cache-hit != 'true' && steps.previous.outputs.restored != 'true'
+      uses: actions/cache@v6.1.0
+      with:
+        path: |
+          artifacts/ghostty-source/.zig-cache
+          artifacts/ghostty-source/zig-pkg
+          artifacts/ghostty-zig-global
+        key: ghostty-build-${{ inputs.target }}-${{ hashFiles('native/ghostty-vt/pin.json') }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/ghostty-vt/**') }}
+        restore-keys: |
+          ghostty-build-${{ inputs.target }}-${{ hashFiles('native/ghostty-vt/pin.json') }}-${{ runner.os }}-${{ runner.arch }}-
