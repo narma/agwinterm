@@ -433,6 +433,7 @@ internal partial class Program
                 break;
 
             case WM_CAPTURECHANGED:
+                if (lParam == hwnd) break; // Reasserting capture on this window keeps the current gesture.
                 for (int i = 0; i < _mousePressTargets.Length; i++)
                     ForwardMouseRelease(i, null);
                 _copyPressed = null;

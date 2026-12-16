@@ -582,8 +582,10 @@ internal partial class Program
             pane.ClearSel();
             RequestRedraw();
         }
+        // SetCapture can synchronously notify the previous owner. Publish the
+        // new press only once that transition has completed.
+        if (GetCapture() != _hwnd) SetCapture(_hwnd);
         _mousePressTargets[button] = (pane, point);
-        SetCapture(_hwnd);
         SendMousePx(pane, button, point, true);
         return true;
     }
@@ -591,12 +593,16 @@ internal partial class Program
     private void ForwardMouseRelease(int button, IntPtr? point)
     {
         var (pane, lastPoint) = _mousePressTargets[button];
-        if (pane is null) return;
-        _mousePressTargets[button] = default;
-        // WM_CAPTURECHANGED carries the new window handle. Use the last
-        // reported position and leave the new owner's capture alone.
-        SendMousePx(pane, button, point ?? lastPoint, false);
-        if (point.HasValue && !_selecting && Array.TrueForAll(_mousePressTargets, target => target.Pane is null))
+        if (pane is not null)
+        {
+            _mousePressTargets[button] = default;
+            // WM_CAPTURECHANGED carries the new window handle, so use the last reported point.
+            SendMousePx(pane, button, point ?? lastPoint, false);
+        }
+        // A left-button up can also finish a cancelled local gesture. Only
+        // release our own capture and never release it from WM_CAPTURECHANGED.
+        if (point.HasValue && (button == 0 || pane is not null) && !_selecting &&
+            Array.TrueForAll(_mousePressTargets, target => target.Pane is null) && GetCapture() == _hwnd)
             ReleaseCapture();
     }
 

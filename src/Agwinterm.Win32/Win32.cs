@@ -400,6 +400,9 @@ internal static class Win32
     public static extern IntPtr SetCapture(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    public static extern IntPtr GetCapture();
+
+    [DllImport("user32.dll")]
     public static extern bool ReleaseCapture();
 
     [DllImport("user32.dll")]
