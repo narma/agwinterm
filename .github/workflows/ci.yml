@@ -16,53 +16,79 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  ghostty-contract:
-    name: Ghostty Windows native contract
+  ghostty-search:
+    name: Ghostty Debug search tests
     runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
     env:
       ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/artifacts/ghostty-zig-global
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+      # Keep the required job green on an empty diff without accepting skipped jobs
+      # in the final CI gate. A missing base or failed comparison runs the suite.
+      - name: Check for Ghostty changes
+        id: changes
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # PRs check the complete merge result. Multi-commit pushes may need the old tip.
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
+            exit 0
+          fi
+          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA" || exit 0
+          fi
+          if git diff --quiet --no-renames "$BASE_SHA" HEAD -- native/ghostty-vt/; then
+            echo "No native/ghostty-vt changes. Skipping Debug search tests."
+            echo "unchanged=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: ./.github/actions/ghostty-build
+        id: search
+        if: steps.changes.outputs.unchanged != 'true'
+        with:
+          target: search-v1
+          path: artifacts/ghostty-build/search-tests/bin
+          artifact: ghostty-search-${{ runner.os }}-${{ runner.arch }}
+      - name: Build Debug search tests
+        if: steps.changes.outputs.unchanged != 'true' && steps.search.outputs.restored != 'true'
+        shell: pwsh
+        run: ./native/ghostty-vt/build.ps1 -SearchTestsOnly
+      - name: Execute upstream Debug search tests
+        if: steps.changes.outputs.unchanged != 'true'
+        shell: pwsh
+        run: |
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          & ./artifacts/ghostty-build/search-tests/bin/ghostty-vt-c-test.exe
+          if ($LASTEXITCODE -ne 0) { throw "Ghostty search tests failed: $LASTEXITCODE" }
+          Write-Host ("Ghostty Debug search test execution: {0:N2}s" -f $timer.Elapsed.TotalSeconds)
+      - uses: actions/upload-artifact@v7.0.2
+        if: steps.changes.outputs.unchanged != 'true' && github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+        with:
+          name: ghostty-search-${{ runner.os }}-${{ runner.arch }}
+          path: artifacts/ghostty-build/search-tests/bin/ghostty-vt-c-test.exe
+          if-no-files-found: error
+
+  ghostty-contract:
+    name: Ghostty Windows native contract
+    needs: ghostty-runtime
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: ghostty-windows-runtime
+          path: artifacts/ghostty-release-native
       - uses: actions/setup-dotnet@v6.1.0
         with:
           global-json-file: global.json
           check-latest: false
           skip-lts-prepass: true
-      # No restore prefix: a compiled bundle is usable only for these exact inputs.
-      # Tests run below even on an exact hit; only native compilation is skipped.
-      - name: Cache native Ghostty bundle
-        id: ghostty-native
-        uses: actions/cache@v6.1.0
-        with:
-          path: |
-            artifacts/ghostty-build/bin
-            artifacts/ghostty-build/search-tests/bin
-            artifacts/ghostty-build/provenance.json
-            artifacts/ghostty-build/licenses
-          key: ghostty-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/ghostty-vt/pin.json', 'native/ghostty-vt/*.zig', 'native/ghostty-vt/*.c', 'native/ghostty-vt/*.h', 'native/ghostty-vt/*.ps1', 'native/ghostty-vt/patches/**') }}
-      - name: Cache pinned build toolchain
-        if: steps.ghostty-native.outputs.cache-hit != 'true'
-        uses: actions/cache@v6.1.0
-        with:
-          path: artifacts/toolchains
-          key: ghostty-zig-windows-${{ hashFiles('native/ghostty-vt/pin.json') }}
-      # Clone before restoring the local Zig cache into that directory: git clone
-      # refuses a destination that contains only restored cache files.
-      - name: Prepare pinned Ghostty source
-        if: steps.ghostty-native.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: ./native/ghostty-vt/build.ps1 -PrepareOnly
-      - name: Cache Ghostty packages and compiler outputs
-        if: steps.ghostty-native.outputs.cache-hit != 'true'
-        uses: actions/cache@v6.1.0
-        with:
-          path: |
-            artifacts/ghostty-source/.zig-cache
-            artifacts/ghostty-source/zig-pkg
-            artifacts/ghostty-zig-global
-          key: ghostty-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/ghostty-vt/pin.json') }}-${{ hashFiles('native/ghostty-vt/*.zig', 'native/ghostty-vt/*.c', 'native/ghostty-vt/*.h', 'native/ghostty-vt/*.ps1', 'native/ghostty-vt/patches/**') }}
-          restore-keys: |
-            ghostty-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/ghostty-vt/pin.json') }}-
       - name: Cache NuGet packages
         uses: actions/cache@v6.1.0
         with:
@@ -70,27 +96,16 @@ jobs:
           key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('global.json', '**/*.csproj', '**/NuGet.Config', '**/nuget.config', '**/Directory.*.props', '**/Directory.*.targets') }}
           restore-keys: |
             nuget-${{ runner.os }}-${{ runner.arch }}-
-      - name: Build pinned Ghostty and adapter
-        if: steps.ghostty-native.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: ./native/ghostty-vt/build.ps1 -BuildSearchTests
-      - name: Execute upstream Debug search tests
-        shell: pwsh
-        run: |
-          $timer = [Diagnostics.Stopwatch]::StartNew()
-          & ./artifacts/ghostty-build/search-tests/bin/ghostty-vt-c-test.exe
-          if ($LASTEXITCODE -ne 0) { throw "Ghostty search tests failed: $LASTEXITCODE" }
-          Write-Host ("Ghostty Debug search test execution: {0:N2}s" -f $timer.Elapsed.TotalSeconds)
       - name: Exercise the native contract
         shell: pwsh
-        run: dotnet run --project tests/Agwinterm.GhosttyHarness -c Release -- artifacts/ghostty-build/bin
+        run: dotnet run --project tests/Agwinterm.GhosttyHarness -c Release -- artifacts/ghostty-release-native
       - name: Upload build provenance
         uses: actions/upload-artifact@v7.0.2
         with:
           name: ghostty-windows-provenance
           path: |
-            artifacts/ghostty-build/provenance.json
-            artifacts/ghostty-build/licenses
+            artifacts/ghostty-release-native/ghostty-vt.provenance.json
+            artifacts/ghostty-release-native/ghostty-NOTICES.txt
 
   wsl-hook:
     uses: ./.github/workflows/wsl-hook.yml
@@ -99,7 +114,12 @@ jobs:
     uses: ./.github/workflows/macos-remote.yml
 
   ghostty-runtime:
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/ghostty-runtime.yml
+    with:
+      restore-from-ci: true
 
   portable-tools:
     name: portable tool (${{ matrix.tool }})
@@ -509,7 +529,7 @@ jobs:
   build-test:
     name: build + test (windows)
     if: ${{ always() }}
-    needs: [windows-tests, bridge-fixtures, portable, portable-tools, net10-publish, ghostty-contract, wsl-hook, ghostty-runtime, macos-remote]
+    needs: [windows-tests, bridge-fixtures, portable, portable-tools, net10-publish, ghostty-search, ghostty-contract, wsl-hook, ghostty-runtime, macos-remote]
     runs-on: ubuntu-latest
     steps:
       - name: Require all CI suites
