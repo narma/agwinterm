@@ -1,4 +1,4 @@
-param([switch]$SkipDownload, [string]$SourceDirectory, [switch]$PrepareOnly, [switch]$TestSearch, [switch]$BuildSearchTests, [switch]$SearchTestsOnly)
+param([switch]$SkipDownload, [string]$SourceDirectory, [switch]$PrepareOnly, [switch]$TestSearch, [switch]$BuildSearchTests, [switch]$SearchTestsOnly, [switch]$UseZigMirrors)
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $pin = Get-Content (Join-Path $PSScriptRoot 'pin.json') -Raw | ConvertFrom-Json
@@ -14,7 +14,28 @@ if (-not (Test-Path -LiteralPath $zig)) {
     if ($SkipDownload) { throw 'Pinned Zig toolchain is missing' }
     if (-not (Test-Path -LiteralPath $archive)) {
         $downloadTimer = [Diagnostics.Stopwatch]::StartNew()
-        Invoke-WebRequest $pin.zigWindowsUrl -OutFile $archive -ProgressAction SilentlyContinue
+        $partial = "$archive.partial"
+        if ($UseZigMirrors) {
+            # Treat mirrors as untrusted. Only the digest in pin.json can authorize an archive.
+            $filename = ([uri]$pin.zigWindowsUrl).Segments[-1]
+            foreach ($mirror in ($pin.zigMirrors | Get-Random -Count $pin.zigMirrors.Count)) {
+                Write-Host "Trying Zig mirror $mirror"
+                curl.exe --fail --silent --show-error --location --proto '=https' --connect-timeout 5 --max-time 40 `
+                    --output $partial "$mirror/${filename}?source=agwinterm-ci"
+                if ($LASTEXITCODE -ne 0) { continue }
+                if ((Get-FileHash -LiteralPath $partial).Hash -eq $pin.zigWindowsSha256) {
+                    Move-Item -LiteralPath $partial -Destination $archive
+                    break
+                }
+                Write-Warning "Rejected Zig archive from $mirror (SHA-256 mismatch)"
+            }
+        }
+        if (-not (Test-Path -LiteralPath $archive)) {
+            Write-Host 'Downloading pinned Zig from ziglang.org'
+            Invoke-WebRequest $pin.zigWindowsUrl -OutFile $partial -ProgressAction SilentlyContinue
+            if ((Get-FileHash -LiteralPath $partial).Hash -ne $pin.zigWindowsSha256) { throw 'Zig archive SHA-256 mismatch' }
+            Move-Item -LiteralPath $partial -Destination $archive
+        }
         Write-Output ("Zig download: {0:N2}s" -f $downloadTimer.Elapsed.TotalSeconds)
     }
     if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $pin.zigWindowsSha256) { throw 'Zig archive SHA-256 mismatch' }

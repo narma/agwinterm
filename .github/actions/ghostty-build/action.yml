@@ -36,18 +36,18 @@ runs:
         DESTINATION: ${{ inputs.path }}
       run: ./tools/restore-ghostty-artifact.ps1
 
-    - name: Cache pinned Zig toolchain
+    - name: Cache pinned Zig archive
       if: steps.cache.outputs.cache-hit != 'true' && steps.previous.outputs.restored != 'true'
       uses: actions/cache@v6.1.0
       with:
-        path: artifacts/toolchains
-        key: ghostty-zig-windows-${{ hashFiles('native/ghostty-vt/pin.json') }}
+        path: artifacts/toolchains/zig-*.zip
+        key: ghostty-zig-archive-v1-${{ hashFiles('native/ghostty-vt/pin.json') }}
 
     # git clone needs an empty destination before restoring .zig-cache and zig-pkg.
     - name: Prepare pinned Ghostty source
       if: steps.cache.outputs.cache-hit != 'true' && steps.previous.outputs.restored != 'true'
       shell: pwsh
-      run: ./native/ghostty-vt/build.ps1 -PrepareOnly
+      run: ./native/ghostty-vt/build.ps1 -PrepareOnly -UseZigMirrors
 
     - name: Cache Ghostty packages and compiler outputs
       if: steps.cache.outputs.cache-hit != 'true' && steps.previous.outputs.restored != 'true'

@@ -115,8 +115,13 @@ this directory matches. Pull request artifacts are never used for recovery.
 `stage.ps1` still checks the runtime fingerprint and every payload hash. Release
 workflows use the normal package cache and skip cross-run downloads.
 
-If recovery fails, both jobs can reuse the pinned Zig toolchain. Each restores
-its compiler cache and downloaded packages after cloning Ghostty, with a restore
+If recovery fails, both jobs can reuse the pinned Zig ZIP. On a cold start,
+CI tries a shuffled subset of [Zig's community mirrors](https://ziglang.org/download/community-mirrors.txt)
+with a 40-second limit per mirror, then falls back to ziglang.org. Local builds
+use ziglang.org by default. Every archive, including a cache hit, must match the
+SHA-256 in `pin.json` before extraction.
+
+Each job restores its compiler cache and downloaded packages after cloning Ghostty, with a restore
 prefix limited to the same target, platform and pin. The global Zig cache lives
 under `artifacts/ghostty-zig-global`.
 
