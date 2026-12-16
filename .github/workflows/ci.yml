@@ -26,17 +26,41 @@ jobs:
       ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/artifacts/ghostty-zig-global
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+      # Keep the required job green on an empty diff without accepting skipped jobs
+      # in the final CI gate. A missing base or failed comparison runs the suite.
+      - name: Check for Ghostty changes
+        id: changes
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # PRs check the complete merge result. Multi-commit pushes may need the old tip.
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
+            exit 0
+          fi
+          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA" || exit 0
+          fi
+          if git diff --quiet --no-renames "$BASE_SHA" HEAD -- native/ghostty-vt/; then
+            echo "No native/ghostty-vt changes. Skipping Debug search tests."
+            echo "unchanged=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: ./.github/actions/ghostty-build
         id: search
+        if: steps.changes.outputs.unchanged != 'true'
         with:
           target: search-v1
           path: artifacts/ghostty-build/search-tests/bin
           artifact: ghostty-search-${{ runner.os }}-${{ runner.arch }}
       - name: Build Debug search tests
-        if: steps.search.outputs.restored != 'true'
+        if: steps.changes.outputs.unchanged != 'true' && steps.search.outputs.restored != 'true'
         shell: pwsh
         run: ./native/ghostty-vt/build.ps1 -SearchTestsOnly
       - name: Execute upstream Debug search tests
+        if: steps.changes.outputs.unchanged != 'true'
         shell: pwsh
         run: |
           $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -44,7 +68,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Ghostty search tests failed: $LASTEXITCODE" }
           Write-Host ("Ghostty Debug search test execution: {0:N2}s" -f $timer.Elapsed.TotalSeconds)
       - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+        if: steps.changes.outputs.unchanged != 'true' && github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
         with:
           name: ghostty-search-${{ runner.os }}-${{ runner.arch }}
           path: artifacts/ghostty-build/search-tests/bin/ghostty-vt-c-test.exe

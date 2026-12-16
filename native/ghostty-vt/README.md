@@ -106,12 +106,15 @@ addressed extraction is shared by the GUI and the .NET session host.
 CI builds the runtime once. The C# contract harness, Windows tests and packaging
 jobs all consume the verified `ghostty-windows-runtime` artifact. In parallel,
 `build.ps1 -SearchTestsOnly` builds the patched Debug search tests without
-building either release DLL. Both test suites run even on a cache hit.
+building either release DLL. The C# harness runs on every CI build. The Debug
+suite runs when a PR or push changes `native/ghostty-vt/`, on manual runs, or
+if Git cannot establish the diff. A cache hit skips compilation only.
 
 The runtime and search jobs cache their outputs separately by platform and the
 contents of `native/ghostty-vt`. After a cache miss, CI can recover the artifact
 from the latest successful CI push to the default branch if the Git tree for
-this directory matches. Pull request artifacts are never used for recovery.
+this directory matches and the run published that artifact. Pull request
+artifacts are never used for recovery.
 `stage.ps1` still checks the runtime fingerprint and every payload hash. Release
 workflows use the normal package cache and skip cross-run downloads.
 
