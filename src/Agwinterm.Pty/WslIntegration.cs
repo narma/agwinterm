@@ -11,6 +11,10 @@ public static class WslIntegration
         Path.GetFileName(command ?? "").Equals("wsl.exe", StringComparison.OrdinalIgnoreCase)
         || string.Equals(command, "wsl", StringComparison.OrdinalIgnoreCase);
 
+    // The native WSL PTY passes Kitty graphics through to libghostty. Codex
+    // detects this capability by looking for "ghostty" in TERM_PROGRAM.
+    public static string TerminalProgram(string? command) => IsWsl(command) ? "agwinterm-ghostty" : "agwinterm";
+
     private static bool UserVariable(string key) => !key.StartsWith("AGWINTERM", StringComparison.OrdinalIgnoreCase)
         && !key.Equals("WSLENV", StringComparison.OrdinalIgnoreCase);
 

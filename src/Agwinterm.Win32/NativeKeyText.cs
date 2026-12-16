@@ -7,6 +7,16 @@ internal sealed record NativeKeyText(int Vk, int Chars, string Text, uint Unshif
 {
     internal int Key { get; init; } = Vk;
 
+    // Called only for keys that survived clipboard and application shortcuts.
+    // Kitty clients such as Codex match the primary key, ignoring the alternate
+    // Latin V reported for e.g. Russian м. Keep Windows' actual Unicode intact.
+    internal NativeKeyText ForTerminal(uint modifiers)
+    {
+        if (Vk != 0x56 || AltGr || Unshifted <= 127 || (modifiers & 15) is not (2 or 3 or 6)) return this;
+        bool upper = ((modifiers & 1) != 0) ^ ((modifiers & 16) != 0);
+        return this with { Text = upper ? "V" : "v", Unshifted = 'v' };
+    }
+
     // WM_KEY* uses generic modifier VKs. The scan/extended bits identify the
     // actual key, including when both sides are held at the same time.
     internal static int ResolveKey(int vk, nint keyData)

@@ -90,6 +90,36 @@ internal static class KeyboardChecks
                 }
             }
         }
+        // Image-only clipboard paste and explicit application paste must use
+        // the same primary Kitty key on US and Russian layouts.
+        var ctrlV = Translate(0x56, ru, 2).ForTerminal(2);
+        vt.Feed("\u001b[=0u"u8);
+        check(vt.EncodeKey(0x56, 1, 2, ctrlV.Text, ctrlV.Unshifted, ctrlV.Consumed).AsSpan().SequenceEqual("\u0016"u8),
+            "legacy Russian Ctrl+V sends a single SYN");
+        vt.Feed("\u001b[>7u"u8);
+        check(Encoding.UTF8.GetString(vt.EncodeKey(0x56, 0, 0, ctrlV.Text, ctrlV.Unshifted, ctrlV.Consumed)) == "\u001b[118;1:3u",
+            "Russian paste releases Latin V even after Ctrl is released");
+        foreach (var (mods, code) in new (uint, string)[] { (2, "118;5"), (3, "118:86;6"), (6, "118;7") })
+        foreach (var layout in new[] { ru, us })
+        {
+            var raw = Translate(0x56, layout, mods);
+            var key = raw.ForTerminal(mods);
+            check(key.Unicode == raw.Unicode && key.Chars == raw.Chars, "Windows paste record preserved");
+            foreach (uint action in new uint[] { 1, 2, 0 })
+            {
+                string suffix = action == 1 ? "" : action == 2 ? ":2" : ":3";
+                byte[] bytes = vt.EncodeKey(0x56, action, mods, key.Text, key.Unshifted, key.Consumed);
+                check(Encoding.UTF8.GetString(bytes) == $"\u001b[{code}{suffix}u",
+                    $"Kitty paste {(layout == ru ? "RU" : "US")} mods={mods} action={action} bytes={Convert.ToHexString(bytes)}");
+            }
+        }
+        foreach (uint mods in new uint[] { 0, 1, 4, 7, 10 })
+        {
+            var raw = Translate(0x56, ru, mods);
+            check(raw.Unshifted == 'м' && raw.ForTerminal(mods) == raw, $"other Russian V input preserved mods={mods}");
+        }
+        var altGrV = new NativeKeyText(0x56, 1, "€", '€', true, "€", 0);
+        check(altGrV.ForTerminal(6) == altGrV, "AltGr+V layout text preserved");
         vt.Feed("\u001b[=7u"u8);
         check(Encoding.UTF8.GetString(vt.EncodeKey(0xBA,0,0,":",';',1)) == "\u001b[59;1:3u", "Shift released before punctuation does not insert text");
         check(Encoding.UTF8.GetString(vt.EncodeKey(0xBA,1,3,":",';',1)) == "\u001b[59:58;6u", "requested alternate key preserved");

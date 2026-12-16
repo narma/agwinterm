@@ -121,6 +121,14 @@ public partial class WslIntegrationTests
     }
 
     [Theory]
+    [InlineData("wsl", "agwinterm-ghostty")]
+    [InlineData(@"C:\Windows\System32\WSL.EXE", "agwinterm-ghostty")]
+    [InlineData("pwsh.exe", "agwinterm")]
+    [InlineData(null, "agwinterm")]
+    public void OnlyDirectWslAdvertisesGhosttyGraphics(string? command, string expected)
+        => Assert.Equal(expected, WslIntegration.TerminalProgram(command));
+
+    [Theory]
     [InlineData("claude", "claude")]
     [InlineData("codex", "codex")]
     [InlineData("devin", "devin")]

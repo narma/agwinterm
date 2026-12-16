@@ -266,7 +266,7 @@ internal partial class Program
             ["AGWINTERM_WINDOW_ID"] = Id,
             // Standard terminal-identification vars so shells/prompt tools (starship, oh-my-posh, tmux,
             // scripts) can detect that they're running inside agwinterm. (agterm #203.)
-            ["TERM_PROGRAM"] = "agwinterm",
+            ["TERM_PROGRAM"] = WslIntegration.TerminalProgram(liveRequested ? null : sessionCommand?.App ?? liveProfile?.Command),
             ["TERM_PROGRAM_VERSION"] = _termProgramVersion,
             ["TERM"] = TerminalIdentity.Term,
             // 24-bit color. Without it, apps that

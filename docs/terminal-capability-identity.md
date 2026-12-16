@@ -14,8 +14,12 @@ are available end to end.
 | New origin overlay job | `xterm-256color` unless configured | Environment travels in the origin-job request. |
 
 New locally owned applications also receive `TERM_PROGRAM=agwinterm`, the
-application's `TERM_PROGRAM_VERSION`, and `COLORTERM=truecolor`. OpenSSH does not
-automatically forward those variables: unlike TERM, they require environment
+application's `TERM_PROGRAM_VERSION`, and `COLORTERM=truecolor`. Direct WSL panes
+default to `TERM_PROGRAM=agwinterm-ghostty` because clients such as Codex look for
+`ghostty` in this value before sending Kitty graphics. The native WSL PTY passes
+those images through to the embedded engine. A profile can set `TERM_PROGRAM`
+explicitly, including the previous value `agwinterm`. ZMX retains its own defaults.
+OpenSSH does not automatically forward those variables: unlike TERM, they require environment
 forwarding or an explicit remote launch environment. No SSH server configuration
 or remote user's terminfo database is modified.
 

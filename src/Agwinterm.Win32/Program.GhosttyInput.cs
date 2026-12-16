@@ -119,14 +119,15 @@ internal partial class Program
         if (held is null && surface!.ReadOnly && !BroadcastActive) { ShowToast("pane is read-only"); return true; }
         _ghosttyKeyText = null;
         if (keyText.Chars < 0) return true; // Windows owns the pending dead-key composition
-        string text = keyText.Text;
-        uint unshifted = keyText.Unshifted;
         // Windows synthesizes Ctrl+Alt for AltGr. These are layout modifiers,
         // not terminal Ctrl/Alt: Ghostty's legacy C0 encoder uses raw modifiers.
         if (keyText.AltGr) ctrl = alt = false;
         uint mods = (shift ? 1u : 0) | (ctrl ? 2u : 0) | (alt ? 4u : 0)
             | (KeyDown(0x5B) || KeyDown(0x5C) ? 8u : 0)
             | ((GetKeyState(0x14) & 1) != 0 ? 16u : 0) | ((GetKeyState(0x90) & 1) != 0 ? 32u : 0);
+        keyText = keyText.ForTerminal(mods);
+        string text = keyText.Text;
+        uint unshifted = keyText.Unshifted;
         uint action = _ghosttyKeysDown.ContainsKey(vk) ? 2u : 1u, consumed = keyText.Consumed;
         var sent = new List<NativeKeyTarget>();
         foreach (var pane in targets)
