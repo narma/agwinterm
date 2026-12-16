@@ -77,9 +77,14 @@ The existing opening policy applies: HTTP(S) and file links are supported.
   attributes and the cursor position. It is not the default because it does not repaint after a resize: a pane
   that changes width shows clipped lines and misplaced text until the app redraws. The default, `conpty =
   inbox`, is the built-in conhost. The portable exe carries neither file and always uses it.
-- Shells are launched with `TERM_PROGRAM=agwinterm` (plus the usual `AGWINTERM_*` variables), so prompt
-  engines, tmux and scripts can detect the host terminal, and with `COLORTERM=truecolor`, so apps that size
-  their palette from the environment use 24-bit color.
+- Shells receive `TERM_PROGRAM=agwinterm` and `COLORTERM=truecolor`. New direct WSL panes use
+  `TERM_PROGRAM=agwinterm-ghostty` so clients such as Codex can display Kitty image previews.
+  Scripts can check `AGWINTERM=1` on either platform. To keep the old value in WSL, set
+  `"env": {"TERM_PROGRAM": "agwinterm"}` in the profile and open a new pane.
+- With an image and no text on the clipboard, Ctrl+V and Ctrl+Shift+V pass through to the
+  application. These shortcuts and Ctrl+Alt+V send the Latin V key on non-Latin layouts
+  when forwarded to terminal applications. The application reads the image and decides
+  which shortcuts to accept. Clipboard text still takes priority for Ctrl+V and Ctrl+Shift+V.
 - New sessions also default `CLAUDE_CODE_FORCE_STRIKETHROUGH=1`, including in WSL. Claude Code
   2.1.186+ uses this to render `~~text~~` as strikethrough even when it does not recognize the terminal.
   An inherited value or profile environment setting can override this default. Restart Claude in a

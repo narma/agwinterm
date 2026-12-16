@@ -24,8 +24,8 @@ expected=$2
 exec 3>"$out"
 printf 'TERM=%s\nTERM_PROGRAM=%s\nCOLORTERM=%s\n' "$TERM" "${TERM_PROGRAM-}" "${COLORTERM-}" >&3
 test "$TERM" = "$expected"
-if test "${3-}" != ssh; then
-  test "$TERM_PROGRAM" = agwinterm
+if test "$3" != ssh; then
+  test "$TERM_PROGRAM" = "$3"
   test "$COLORTERM" = truecolor
 fi
 infocmp -x "$TERM" >&3
@@ -103,16 +103,18 @@ TERM=xterm-256color ssh -tt -p "$port" -i "$work/client" -F /dev/null \
 $linuxRoot=(& wsl -d $Distro --exec wslpath -u $evidence).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve fixture path in WSL' }
 $profiles=@()
-foreach ($entry in @(@('default','xterm-256color'),@('override','screen-256color'))) {
-    $profile=@{name=$entry[0];command='wsl.exe';args=@('-d',$Distro,'--exec','bash','--noprofile',"$linuxRoot/probe.sh","$linuxRoot/$($entry[0]).txt",$entry[1])}
-    if ($entry[0] -eq 'override') { $profile.env=@{TERM=$entry[1]} }
+# The profile's background integration refresh must also use the fixture HOME.
+foreach ($entry in @(@('default','xterm-256color','agwinterm-ghostty'),@('override','screen-256color','agwinterm'))) {
+    $profile=@{name=$entry[0];command='wsl.exe';env=@{HOME=$linuxRoot};args=@('-d',$Distro,'--exec','bash','--noprofile',"$linuxRoot/probe.sh","$linuxRoot/$($entry[0]).txt",$entry[1],$entry[2])}
+    if ($entry[0] -eq 'override') { $profile.env.TERM=$entry[1]; $profile.env.TERM_PROGRAM=$entry[2] }
     $profiles += $profile
 }
-$profiles += @{name='ssh';command='wsl.exe';args=@('-d',$Distro,'--exec','bash','--noprofile',"$linuxRoot/ssh.sh",$linuxRoot)}
+$profiles += @{name='ssh';command='wsl.exe';env=@{HOME=$linuxRoot};args=@('-d',$Distro,'--exec','bash','--noprofile',"$linuxRoot/ssh.sh",$linuxRoot)}
 @{default='default';profiles=$profiles}|ConvertTo-Json -Depth 8|Set-Content (Join-Path $state 'profiles.json')
 try {
     # A launching terminal must not leak its identity into newly created panes.
     $env:TERM='stale-parent-terminal'
+    $env:TERM_PROGRAM='stale-parent-program'
     $ui=Start-Process (Join-Path $AppDirectory 'Agwinterm.Win32.exe') -ArgumentList @('--app-id',$id,'--pipe',$id,'--no-restore','--default-session-host',$SessionHost) -WindowStyle Hidden -PassThru
     for($i=0;$i -lt 60;$i++) { try { $null=Ctl @('ping'); break } catch { Start-Sleep -Milliseconds 250; if($i -eq 59){throw} } }
     $null=Ctl @('session','new','--profile','override')
